@@ -1,0 +1,20 @@
+model:
+  name: tiny_test
+
+data:
+  dataset_path: data/train_dataset.jsonl
+  tokenizer_path: data/bpe_tokenizer.json
+
+training:
+  device: cpu
+  batch_size: 4
+  gradient_accumulation_steps: 2
+  learning_rate: 0.001
+  epochs: 3
+  log_interval: 2
+  save_interval: 10
+  eval_interval: 50
+  clip_grad_norm: 1.0
+  checkpoint_path: checkpoints/tiny_latest.pt
+  resume: false
+  disabled_by_default: false

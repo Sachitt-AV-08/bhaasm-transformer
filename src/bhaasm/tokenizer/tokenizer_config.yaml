@@ -1,0 +1,9 @@
+tokenizer:
+  name: bpe_tokenizer
+  type: bpe
+  vocab_size_target: 32000
+  special_tokens:
+    pad: "<pad>"
+    bos: "<bos>"
+    eos: "<eos>"
+    unk: "<unk>"

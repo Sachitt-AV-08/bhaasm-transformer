@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bhaasm-transformer"
+version = "1.0.0"
+license = { text = "Apache-2.0" }
+description = "From-scratch decoder-only transformer with RoPE, GQA, SwiGLU, MoE"
+readme = "README.md"
+requires-python = ">=3.10"
+
+dependencies = [
+    "torch>=2.0.0",
+    "numpy",
+    "tqdm",
+    "pyyaml",
+    "tokenizers",
+    "datasets",
+]
+
+[project.urls]
+Source = "https://github.com/anomalyco/bhaasm-transformer"
+Issues = "https://github.com/anomalyco/bhaasm-transformer/issues"
+
+[project.scripts]
+bhaasm-train = "bhaasm.training.train:main"
+bhaasm-generate = "bhaasm.inference.generate:main"
+bhaasm-param-count = "bhaasm.model.parameter_count:main"
+bhaasm-build-dataset = "bhaasm.data.build_dataset:main"
+bhaasm-intent-dataset = "bhaasm.data.intent_dataset:main"
+bhaasm-eval-loss = "bhaasm.eval.eval_loss:main_if_available"
+
+[tool.setuptools.package-dir]
+"" = "src"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
