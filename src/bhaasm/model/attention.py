@@ -10,6 +10,12 @@ from bhaasm.model.rope import apply_rope
 
 
 class CausalSelfAttention(nn.Module):
+    """Grouped Query Attention (GQA) with Rotary Position Embeddings (RoPE).
+
+    Supports KV-cache for efficient autoregressive generation. Uses GQA to reduce
+    memory footprint by sharing KV heads across multiple query heads.
+    """
+
     def __init__(self, config: ModelConfig, layer_idx: int) -> None:
         super().__init__()
         self.config = config

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from functools import lru_cache
 from pathlib import Path
 
 import torch
@@ -8,6 +9,15 @@ from torch.nn import functional as F
 from bhaasm.model.kv_cache import KVCache
 from bhaasm.model.transformer import CodaTransformer
 from bhaasm.tokenizer.train_tokenizer import load_tokenizer
+
+
+@lru_cache(maxsize=1)
+def _get_tokenizer(tokenizer_path: str = "data/bpe_tokenizer.json"):
+    """Load and cache the BPE tokenizer (loaded once, reused across all calls)."""
+    tok_path = Path(tokenizer_path)
+    if tok_path.exists():
+        return load_tokenizer(str(tok_path))
+    return None
 
 
 @torch.no_grad()
@@ -65,24 +75,18 @@ def generate_text(
 
 
 def _tokenize(text: str, vocab_size: int) -> list[int]:
-    try:
-        tok_path = Path("data/bpe_tokenizer.json")
-        if tok_path.exists():
-            tok = load_tokenizer(str(tok_path))
-            return tok.encode(text)
-    except Exception:
-        pass
+    """Tokenize text using cached BPE tokenizer, falling back to char-level."""
+    tok = _get_tokenizer()
+    if tok is not None:
+        return tok.encode(text)
     return [min(ord(c), vocab_size - 1) for c in text] + [0]
 
 
 def _detokenize(ids: list[int]) -> str:
-    try:
-        tok_path = Path("data/bpe_tokenizer.json")
-        if tok_path.exists():
-            tok = load_tokenizer(str(tok_path))
-            return tok.decode(ids)
-    except Exception:
-        pass
+    """Detokenize token IDs using cached BPE tokenizer, falling back to char-level."""
+    tok = _get_tokenizer()
+    if tok is not None:
+        return tok.decode(ids)
     return "".join(chr(max(32, min(i, 0x10FFFF))) for i in ids if i > 0)
 
 

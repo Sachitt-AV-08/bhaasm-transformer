@@ -6,6 +6,8 @@ from torch.nn import functional as F
 
 
 class MoEExpert(nn.Module):
+    """Single SwiGLU-based expert in a Mixture of Experts layer."""
+
     def __init__(self, dim: int, hidden_dim: int | None = None, dropout: float = 0.0) -> None:
         super().__init__()
         hidden_dim = hidden_dim or int(8 * dim / 3)
@@ -19,6 +21,12 @@ class MoEExpert(nn.Module):
 
 
 class MoELayer(nn.Module):
+    """Mixture of Experts layer with top-k routing and optional shared expert.
+
+    Routes tokens to top-k experts via learned gating, with optional shared expert
+    that processes all tokens for capacity guarantee. Includes load balancing loss.
+    """
+
     def __init__(
         self,
         dim: int,

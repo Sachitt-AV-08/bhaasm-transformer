@@ -16,6 +16,12 @@ from bhaasm.model.swiglu import SwiGLU
 
 
 class TransformerBlock(nn.Module):
+    """Single transformer block with attention + FFN (or MoE).
+
+    Uses pre-norm with RMSNorm, SwiGLU activation, and optional Mixture of Experts
+    on alternating layers. Supports gradient checkpointing during training.
+    """
+
     def __init__(self, config: ModelConfig, layer_idx: int) -> None:
         super().__init__()
         self.layer_idx = layer_idx
@@ -57,6 +63,12 @@ class TransformerBlock(nn.Module):
 
 
 class CodaTransformer(nn.Module):
+    """Decoder-only transformer with RoPE, GQA, SwiGLU, and optional MoE.
+
+    Supports KV-cache for efficient autoregressive generation, embedding bottleneck
+    for memory-efficient training, and progressive weight replacement for sovereignty.
+    """
+
     def __init__(self, config: ModelConfig) -> None:
         super().__init__()
         self.config = config
