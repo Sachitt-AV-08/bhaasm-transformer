@@ -5,7 +5,7 @@ from pathlib import Path
 
 import torch
 from datasets import load_dataset
-from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
+from peft import LoraConfig, PeftModel, get_peft_model, prepare_model_for_kbit_training
 from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 from trl import SFTConfig, SFTTrainer
 
@@ -20,6 +20,7 @@ def train(
     lr: float = 1.5e-4,
     batch_size: int = 1,
     grad_accum: int = 16,
+    max_steps: int = -1,
     merge_out: str | None = None,
 ) -> None:
     if not torch.cuda.is_available():
@@ -71,6 +72,7 @@ def train(
         gradient_accumulation_steps=grad_accum,
         learning_rate=lr,
         num_train_epochs=epochs,
+        max_steps=max_steps,
         lr_scheduler_type="cosine",
         warmup_ratio=0.05,
         bf16=True,
@@ -86,9 +88,16 @@ def train(
     tokenizer.save_pretrained(output_dir)
 
     if merge_out:
+        del model, trainer
+        torch.cuda.empty_cache()
         Path(merge_out).mkdir(parents=True, exist_ok=True)
-        merged = model.merge_and_unload()
-        merged.save_pretrained(merge_out)
+        fp16_base = AutoModelForCausalLM.from_pretrained(
+            base_model,
+            torch_dtype=torch.bfloat16,
+            device_map="cpu",
+        )
+        merged = PeftModel.from_pretrained(fp16_base, output_dir).merge_and_unload()
+        merged.save_pretrained(merge_out, safe_serialization=True)
         tokenizer.save_pretrained(merge_out)
 
 
@@ -99,6 +108,7 @@ def main() -> None:
     ap.add_argument("--output-dir", default="checkpoints/bhaasm-v2-lora")
     ap.add_argument("--merge-out", default="checkpoints/bhaasm-v2-merged")
     ap.add_argument("--epochs", type=float, default=1.0)
+    ap.add_argument("--max-steps", type=int, default=-1)
     ap.add_argument("--max-seq-len", type=int, default=2048)
     args = ap.parse_args()
     train(
@@ -107,6 +117,7 @@ def main() -> None:
         output_dir=args.output_dir,
         max_seq_len=args.max_seq_len,
         epochs=args.epochs,
+        max_steps=args.max_steps,
         merge_out=args.merge_out,
     )
 
