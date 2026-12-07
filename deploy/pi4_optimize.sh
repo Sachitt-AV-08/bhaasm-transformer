@@ -41,7 +41,11 @@ sudo systemctl enable --now orvima-governor.service
 echo "==> 4. Installing persistent bhaasm.service (llama-server with mlock + Q8_0 KV cache)..."
 tmux kill-session -t bhaasm 2>/dev/null || true
 
-MODEL_PATH="$HOME/orvima-edge/models/bhaasm-karna-q4_k_m.gguf"
+if [ -f "$HOME/orvima-edge/models/bhaasm-v2-q4_k_m.gguf" ]; then
+  MODEL_PATH="$HOME/orvima-edge/models/bhaasm-v2-q4_k_m.gguf"
+else
+  MODEL_PATH="$HOME/orvima-edge/models/bhaasm-karna-q4_k_m.gguf"
+fi
 LLAMA_BIN="$HOME/orvima-edge/llama.cpp/build/bin/llama-server"
 
 sudo tee /etc/systemd/system/bhaasm.service >/dev/null <<EOF
