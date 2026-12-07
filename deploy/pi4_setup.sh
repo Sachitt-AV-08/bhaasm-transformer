@@ -14,7 +14,7 @@ sudo apt-get update -y
 sudo apt-get install -y git cmake build-essential python3-venv python3-pip curl tmux
 
 # Ensure zram/swap headroom for model loading safety
-if ! swapon --show | grep -q '/swapfile'; then
+if ! grep -q '/swapfile' /proc/swaps; then
   echo "==> Creating 2G fallback swapfile..."
   sudo fallocate -l 2G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=2048
   sudo chmod 600 /swapfile
