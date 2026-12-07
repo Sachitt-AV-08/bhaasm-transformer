@@ -23,11 +23,13 @@ if ! swapon --show | grep -q '/swapfile'; then
   echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null
 fi
 
-# Install Node.js 20+ if missing (needed for forma-3d WASM + MCP)
-if ! command -v node >/dev/null 2>&1; then
-  echo "==> Installing Node.js 20..."
-  curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
-  sudo apt-get install -y nodejs
+# Install Node.js + npm if missing (needed for forma-3d WASM + MCP)
+if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
+  echo "==> Installing Node.js and npm from apt..."
+  sudo apt-get install -y nodejs npm || {
+    curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+    sudo apt-get install -y nodejs
+  }
 fi
 
 echo "==> Installing forma-3d globally..."
