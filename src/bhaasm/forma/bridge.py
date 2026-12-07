@@ -26,7 +26,14 @@ ws ::= [ \t\n\r]*
 
 def load_forma_gbnf() -> str:
     """Return the formal Forma-Pipe GBNF grammar for llama.cpp constrained decoding."""
-    return _GRAMMAR_PATH.read_text(encoding="utf-8")
+    raw = _GRAMMAR_PATH.read_text(encoding="utf-8").replace("\r\n", "\n")
+    joined: list[str] = []
+    for line in raw.splitlines():
+        if line.lstrip().startswith("|") and joined:
+            joined[-1] += " " + line.strip()
+        else:
+            joined.append(line)
+    return "\n".join(joined) + "\n"
 
 
 @dataclass
