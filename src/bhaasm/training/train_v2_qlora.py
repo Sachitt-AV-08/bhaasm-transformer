@@ -75,7 +75,7 @@ def train(
         num_train_epochs=epochs,
         max_steps=max_steps,
         lr_scheduler_type="cosine",
-        warmup_ratio=0.05,
+        warmup_steps=0.05,
         bf16=True,
         optim="paged_adamw_8bit",
         logging_steps=10,
