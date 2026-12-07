@@ -17,19 +17,22 @@ dependencies = [
     "pyyaml",
     "tokenizers",
     "datasets",
+    "httpx>=0.27.0",
 ]
 
 [project.urls]
-Source = "https://github.com/anomalyco/bhaasm-transformer"
-Issues = "https://github.com/anomalyco/bhaasm-transformer/issues"
+Source = "https://github.com/Sachitt-AV-08/bhaasm-transformer"
+Issues = "https://github.com/Sachitt-AV-08/bhaasm-transformer/issues"
 
 [project.scripts]
 bhaasm-train = "bhaasm.training.train:main"
 bhaasm-generate = "bhaasm.inference.generate:main"
 bhaasm-param-count = "bhaasm.model.parameter_count:main"
 bhaasm-build-dataset = "bhaasm.data.build_dataset:main"
+bhaasm-build-orvima-dataset = "bhaasm.data.orvima_forma_dataset:main"
 bhaasm-intent-dataset = "bhaasm.data.intent_dataset:main"
 bhaasm-eval-loss = "bhaasm.eval.eval_loss:main_if_available"
+bhaasm-forma = "bhaasm.forma.bridge:main"
 
 [tool.setuptools.package-dir]
 "" = "src"
@@ -38,4 +41,5 @@ bhaasm-eval-loss = "bhaasm.eval.eval_loss:main_if_available"
 where = ["src"]
 
 [tool.pytest.ini_options]
+pythonpath = ["src"]
 testpaths = ["tests"]

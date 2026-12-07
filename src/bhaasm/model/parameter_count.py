@@ -12,7 +12,8 @@ def estimate_parameters(config_name: str) -> int:
         return sum(param.numel() for param in CodaTransformer(config).parameters())
     ffn_hidden = int(8 * config.n_embd / 3)
     embedding = config.vocab_size * config.n_embd
-    attn_params = 4 * config.n_embd * config.n_embd
+    kv_dim = (config.n_embd * config.n_kv_head // config.n_head) if config.n_kv_head > 0 else config.n_embd
+    attn_params = 2 * config.n_embd * config.n_embd + 2 * config.n_embd * kv_dim
     ffn_params = 3 * config.n_embd * ffn_hidden
     norm_params = 2 * config.n_embd
     per_layer = attn_params + ffn_params + norm_params

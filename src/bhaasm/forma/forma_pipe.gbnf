@@ -1,0 +1,46 @@
+# Formal GBNF (llama.cpp / XGrammar / vLLM) Constrained-Decoding Grammar for Forma-Pipe
+# Guarantees 0% syntax errors under grammar-constrained LLM generation.
+
+root       ::= ws-nl (stmt (nl stmt)*)? ws-nl
+stmt       ::= def-stmt | ident ws "=" ws expr | expr
+def-stmt   ::= "def" [ \t]+ ident ws "(" ws-nl param-list? ws-nl ")" ws "=" ws expr
+param-list ::= param (ws-nl "," ws-nl param)* (ws-nl ",")?
+param      ::= ident (ws "=" ws expr)?
+expr       ::= add-expr (ws-nl "|" ws pipe-call)*
+pipe-call  ::= pipe-op "(" ws-nl arg-list? ws-nl ")"
+
+add-expr   ::= mul-expr (ws ("+" | "-") ws mul-expr)*
+mul-expr   ::= unary-expr (ws ("*" | "/") ws unary-expr)*
+unary-expr ::= ("+" | "-") ws unary-expr | atom
+
+atom       ::= call
+             | tuple-or-paren
+             | list-lit
+             | number
+             | string
+             | ident
+
+call       ::= ident "(" ws-nl arg-list? ws-nl ")"
+arg-list   ::= arg (ws-nl "," ws-nl arg)* (ws-nl ",")?
+arg        ::= (ident ws "=" ws)? expr
+
+tuple-or-paren ::= "(" ws-nl (expr (ws-nl "," ws-nl expr)* (ws-nl ",")?)? ws-nl ")"
+list-lit       ::= "[" ws-nl (list-comp | expr (ws-nl "," ws-nl expr)* (ws-nl ",")?)? ws-nl "]"
+list-comp      ::= expr [ \t\r\n]+ "for" [ \t\r\n]+ ident [ \t\r\n]+ "in" [ \t\r\n]+ "range" "(" ws-nl range-args ws-nl ")"
+range-args     ::= expr (ws-nl "," ws-nl expr (ws-nl "," ws-nl expr)?)?
+
+pipe-op    ::= "add" | "union" | "cut" | "sub" | "diff" | "intersect"
+             | "bevel" | "shell" | "extrude" | "inset" | "subsurf" | "subdiv"
+             | "move" | "translate" | "rot" | "rotate" | "scale"
+             | "align_z0" | "align" | "on" | "place_on" | "mirror"
+             | "pattern_linear" | "pattern_radial" | "array" | "radial"
+             | "mat" | "material" | "color"
+             | "decimate" | "lod" | "smooth" | "flat" | "solidify" | "deform"
+             | "unwrap" | "uv" | "remesh" | "bisect" | "group"
+
+ident      ::= [a-zA-Z_] [a-zA-Z0-9_]*
+number     ::= ([0-9]+ ("." [0-9]*)? | "." [0-9]+) ([eE] [+-]? [0-9]+)?
+string     ::= "\"" [^"\\\n]* "\"" | "'" [^'\\\n]* "'"
+nl         ::= ([ \t]* ("#" [^\n]*)? ("\r"? "\n" | ";"))+ [ \t]*
+ws-nl      ::= ([ \t\r\n] | "#" [^\n]* "\n")*
+ws         ::= [ \t]*

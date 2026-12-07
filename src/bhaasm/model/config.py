@@ -89,6 +89,31 @@ MODEL_CONFIGS: dict[str, ModelConfig] = {
         dropout=0.0,
         qk_norm=True,
     ),
+    "mid_500m": ModelConfig(
+        name="mid_500m",
+        vocab_size=32000,
+        block_size=2048,
+        n_layer=32,
+        n_head=16,
+        n_kv_head=8,
+        n_embd=1024,
+        dropout=0.0,
+        rope_theta=500000.0,
+        qk_norm=True,
+    ),
+    "bhaasm_2_2b": ModelConfig(
+        name="bhaasm_2_2b",
+        vocab_size=32000,
+        block_size=8192,
+        n_layer=44,
+        n_head=32,
+        n_kv_head=4,
+        n_embd=2048,
+        dropout=0.0,
+        rope_theta=500000.0,
+        tie_embeddings=False,
+        qk_norm=False,
+    ),
 }
 
 
