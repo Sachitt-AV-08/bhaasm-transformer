@@ -40,7 +40,8 @@ def train(
         base_model,
         quantization_config=bnb,
         device_map="auto",
-        torch_dtype=torch.bfloat16,
+        dtype=torch.bfloat16,
+        use_kernels=False,
     )
     model = prepare_model_for_kbit_training(model)
     lora = LoraConfig(
@@ -93,8 +94,9 @@ def train(
         Path(merge_out).mkdir(parents=True, exist_ok=True)
         fp16_base = AutoModelForCausalLM.from_pretrained(
             base_model,
-            torch_dtype=torch.bfloat16,
+            dtype=torch.bfloat16,
             device_map="cpu",
+            use_kernels=False,
         )
         merged = PeftModel.from_pretrained(fp16_base, output_dir).merge_and_unload()
         merged.save_pretrained(merge_out, safe_serialization=True)
