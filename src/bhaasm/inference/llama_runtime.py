@@ -62,15 +62,23 @@ class BhaasmLlamaClient:
         max_tokens: int = 512,
         temperature: float = 0.3,
         json_mode: bool = False,
+        grammar: str | None = None,
+        enable_thinking: bool = False,
+        stop: list[str] | None = None,
     ) -> str:
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
             "max_tokens": max_tokens,
             "temperature": temperature,
+            "chat_template_kwargs": {"enable_thinking": enable_thinking},
         }
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
+        if grammar:
+            payload["grammar"] = grammar
+        if stop:
+            payload["stop"] = stop
         r = httpx.post(f"{self.v1_url}/chat/completions", json=payload, timeout=self.timeout)
         r.raise_for_status()
         return str(r.json()["choices"][0]["message"]["content"]).strip()
@@ -99,16 +107,24 @@ class BhaasmLlamaClient:
         last_code = ""
         last_res = FormaResult(False, False, -1, -1, "", "not run")
 
+        sys_msg = (
+            "Output ONLY valid Forma-Pipe 3D DSL (unit mm). "
+            "Prims: box(w, d, h), cyl(r, h), cone(r1, r2, h), sphere(r), torus(R, r). "
+            "Ops: cut(...), sub(...), add(...), bevel(...), shell(...), move(x, y, z), rot(rx, ry, rz). "
+            "Example: cyl(r=20, h=8) | cut(cyl(r=6, h=10) | move(z=-1))"
+        )
         for _attempt in range(max_repairs + 1):
-            prompt = (
-                "Write concise Forma-Pipe 3D script (unit mm). "
-                "Available prims: box, cyl, cone, sphere, torus, pipe. "
-                "Available ops: bevel, cut, add, shell, move, rot, radial, array, mat.\n"
-                f"Design: {description}\n"
-                + (f"Fix previous compiler error:\n{feedback}\n" if feedback else "")
-                + "Script:\n"
+            user_msg = f"Design: {description}"
+            if feedback:
+                user_msg += f"\nPrevious script:\n{last_code}\nFix compiler error:\n{feedback}"
+            code = self.chat(
+                [{"role": "system", "content": sys_msg}, {"role": "user", "content": user_msg}],
+                max_tokens=96,
+                temperature=0.15,
+                grammar=grammar,
+                enable_thinking=False,
+                stop=["\n\n"],
             )
-            code = self.complete_with_grammar(prompt, grammar=grammar, max_tokens=220, temperature=0.2)
             # Strip accidental markdown fence if any slipped in
             code = re.sub(r"^```[a-zA-Z]*\n?|```$", "", code.strip()).strip()
             last_code = code
