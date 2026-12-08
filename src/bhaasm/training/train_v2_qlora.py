@@ -22,6 +22,7 @@ def train(
     grad_accum: int = 16,
     max_steps: int = -1,
     merge_out: str | None = None,
+    resume_adapter: str | None = None,
 ) -> None:
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA GPU required for RTX 5070 QLoRA training (.venv-cuda).")
@@ -44,15 +45,18 @@ def train(
         use_kernels=False,
     )
     model = prepare_model_for_kbit_training(model)
-    lora = LoraConfig(
-        r=32,
-        lora_alpha=64,
-        lora_dropout=0.05,
-        bias="none",
-        task_type="CAUSAL_LM",
-        target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
-    )
-    model = get_peft_model(model, lora)
+    if resume_adapter:
+        model = PeftModel.from_pretrained(model, resume_adapter, is_trainable=True)
+    else:
+        lora = LoraConfig(
+            r=32,
+            lora_alpha=64,
+            lora_dropout=0.05,
+            bias="none",
+            task_type="CAUSAL_LM",
+            target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+        )
+        model = get_peft_model(model, lora)
 
     ds = load_dataset("json", data_files=dataset_path, split="train")
 
@@ -110,8 +114,11 @@ def main() -> None:
     ap.add_argument("--output-dir", default="checkpoints/bhaasm-v2-lora")
     ap.add_argument("--merge-out", default="checkpoints/bhaasm-v2-merged")
     ap.add_argument("--epochs", type=float, default=1.0)
+    ap.add_argument("--lr", type=float, default=1.5e-4)
+    ap.add_argument("--grad-accum", type=int, default=16)
     ap.add_argument("--max-steps", type=int, default=-1)
     ap.add_argument("--max-seq-len", type=int, default=2048)
+    ap.add_argument("--resume-adapter", default=None)
     args = ap.parse_args()
     train(
         base_model=args.base_model,
@@ -119,8 +126,11 @@ def main() -> None:
         output_dir=args.output_dir,
         max_seq_len=args.max_seq_len,
         epochs=args.epochs,
+        lr=args.lr,
+        grad_accum=args.grad_accum,
         max_steps=args.max_steps,
         merge_out=args.merge_out,
+        resume_adapter=args.resume_adapter,
     )
 
 
