@@ -58,7 +58,7 @@ Wants=network-online.target
 User=$(whoami)
 WorkingDirectory=$HOME/orvima-edge
 LimitMEMLOCK=infinity
-ExecStart=$LLAMA_BIN -m $MODEL_PATH --host 0.0.0.0 --port 8765 -c 4096 -t 4 --threads-batch 4 -fa on -ctk q8_0 -ctv q8_0 --mlock
+ExecStart=$LLAMA_BIN -m $MODEL_PATH --host 0.0.0.0 --port 8765 -c 4096 -t 4 --threads-batch 4 -fa on -ctk q8_0 -ctv q8_0
 Restart=always
 RestartSec=3
 
