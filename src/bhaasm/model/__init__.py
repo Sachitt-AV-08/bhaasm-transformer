@@ -1,5 +1,4 @@
 from bhaasm.model.config import MODEL_CONFIGS, ModelConfig, get_model_config
-from bhaasm.model.parameter_count import estimate_parameters
 
 __all__ = [
     "ModelConfig", "get_model_config", "MODEL_CONFIGS",
@@ -20,6 +19,7 @@ _LAZY_EXPORTS = {
     "SwiGLU": ("bhaasm.model.swiglu", "SwiGLU"),
     "MoELayer": ("bhaasm.model.moe", "MoELayer"),
     "MoEExpert": ("bhaasm.model.moe", "MoEExpert"),
+    "estimate_parameters": ("bhaasm.model.parameter_count", "estimate_parameters"),
 }
 
 
