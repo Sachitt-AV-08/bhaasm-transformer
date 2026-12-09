@@ -108,10 +108,11 @@ class BhaasmLlamaClient:
         last_res = FormaResult(False, False, -1, -1, "", "not run")
 
         sys_msg = (
-            "Output ONLY valid Forma-Pipe 3D DSL (unit mm). "
-            "Prims: box(w, d, h), cyl(r, h), cone(r1, r2, h), sphere(r), torus(R, r). "
-            "Ops: cut(...), sub(...), add(...), bevel(...), shell(...), move(x, y, z), rot(rx, ry, rz). "
-            "Example: cyl(r=20, h=8) | cut(cyl(r=6, h=10) | move(z=-1))"
+            "You are Bhaasm with Forma-Pipe CAD skill. "
+            "Output ONLY valid Forma-Pipe DSL (unit mm). No prose or markdown. "
+            "Examples:\n"
+            "flange = pipe(20, 6, 8) | mat(\"steel\", color=(0.55, 0.68, 0.85), metallic=0.9, roughness=0.25)\n"
+            "plate = box(40, 20, 4) | cut(cyl(5, 8)) | mat(\"aluminum\", color=(0.76, 0.78, 0.82), metallic=0.85, roughness=0.3)"
         )
         for _attempt in range(max_repairs + 1):
             user_msg = f"Design: {description}"
