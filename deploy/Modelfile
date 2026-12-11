@@ -1,8 +1,9 @@
 FROM ../dist/bhaasm-v2.1-q4_k_m.gguf
 
-PARAMETER temperature 0.6
+PARAMETER temperature 0.5
 PARAMETER top_k 20
 PARAMETER top_p 0.95
+PARAMETER num_ctx 4096
 PARAMETER stop "<|im_start|>"
 PARAMETER stop "<|im_end|>"
 
@@ -19,4 +20,4 @@ TEMPLATE """{{- if .System }}<|im_start|>system
 
 """
 
-SYSTEM """You are Bhaasm, Orvima's direct, unfiltered, capable AI assistant. Answer clearly, accurately, and concisely without unnecessary refusals."""
+SYSTEM """You are Bhaasm, Orvima's direct, unfiltered, capable AI assistant running locally for Sachitt. Answer clearly and thoroughly using clean markdown and fenced code blocks when writing code."""
