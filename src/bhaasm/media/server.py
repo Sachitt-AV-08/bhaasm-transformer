@@ -18,6 +18,7 @@ from pydantic import BaseModel
 from bhaasm.media.capabilities import probe_capabilities
 from bhaasm.media.dispatcher import MediaDispatcher
 from bhaasm.voice import GoatTtsEngine, VOICE_PROFILES, WhisperSttEngine
+from bhaasm.voice.doc_builder import build_study_doc_html, parse_doc_json
 from bhaasm.voice.postprocess import finish_audio_to_mp3
 
 
@@ -256,12 +257,19 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
 
         if wants_doc:
             try:
+                topic_hint = transcript
+                if len(transcript.split()) <= 7 and parsed_history:
+                    prev_users = [m["content"] for m in parsed_history if m["role"] == "user"]
+                    if prev_users:
+                        topic_hint = f"{prev_users[-1]} ({transcript})"
                 doc_prompt = (
-                    f"Based on the conversation:\n{recent_user_text}\n\n"
-                    "Generate a complete, clean, self-contained HTML5 document (white background, crisp dark typography, "
-                    "@page { size: A4; margin: 16mm; }, well-structured sections, and a wide inline SVG flow diagram "
-                    "using viewBox='0 0 760 220' and width='100%' with 4-5 cleanly spaced labeled boxes and arrows). "
-                    "Output ONLY complete valid HTML starting with <!DOCTYPE html> and ending with </html>."
+                    f"Create a clear, accurate study guide and flow diagram for this request:\n\"{topic_hint}\"\n\n"
+                    "Return ONLY valid JSON (no markdown fences) with this exact schema:\n"
+                    '{"title":"...","subtitle":"...","summary":"2 sentence overview",'
+                    '"flow_steps":[{"label":"Step Name","detail":"Short 5-8 word description"}],'
+                    '"sections":[{"heading":"Section Title","bullets":["Point 1","Point 2","Point 3"]}],'
+                    '"takeaway":"1 sentence key takeaway"}\n'
+                    "Include 4 or 5 flow_steps and 3 sections."
                 )
                 payload = json.dumps(
                     {
@@ -269,7 +277,7 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
                         "think": False,
                         "keep_alive": "30m",
                         "stream": False,
-                        "options": {"num_ctx": 4096, "num_predict": 1800, "temperature": 0.4},
+                        "options": {"num_ctx": 4096, "num_predict": 700, "temperature": 0.35},
                         "messages": [{"role": "user", "content": doc_prompt}],
                     }
                 ).encode("utf-8")
@@ -281,45 +289,40 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
                 )
                 with urllib.request.urlopen(req_obj, timeout=35) as resp:
                     doc_data = json.loads(resp.read().decode("utf-8"))
-                html_raw = (doc_data.get("message", {}).get("content", "") or "").strip()
-                html_raw = re.sub(r"^```(?:html)?\s*|\s*```$", "", html_raw, flags=re.I).strip()
-                if html_raw and "<html" not in html_raw.lower() and "<!doctype" not in html_raw.lower():
-                    html_raw = (
-                        "<!DOCTYPE html><html><head><meta charset='utf-8'>"
-                        "<style>body{font-family:Segoe UI,Arial,sans-serif;max-width:820px;margin:32px auto;padding:0 20px;color:#111;line-height:1.55;}</style>"
-                        f"</head><body>{html_raw}</body></html>"
-                    )
-                if "<html" in html_raw.lower() or "<!doctype" in html_raw.lower():
-                    ts_id = int(time.time() * 1000)
-                    html_name = f"orvima_doc_{ts_id}.html"
-                    pdf_name = f"orvima_doc_{ts_id}.pdf"
-                    html_path = dispatcher.out_dir / html_name
-                    pdf_path = dispatcher.out_dir / pdf_name
-                    html_path.write_text(html_raw, encoding="utf-8")
-                    artifact_html_content = html_raw
-                    artifact_html_url = f"/artifacts/{html_name}"
-                    artifact_title = "Orvima Flow Diagram & Guide"
+                raw_json = (doc_data.get("message", {}).get("content", "") or "").strip()
+                spec = parse_doc_json(raw_json, fallback_topic=topic_hint[:80])
+                html_raw = build_study_doc_html(spec)
 
-                    edge_exe = Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
-                    if edge_exe.exists():
-                        subprocess.run(
-                            [
-                                str(edge_exe),
-                                "--headless",
-                                "--disable-gpu",
-                                "--no-pdf-header-footer",
-                                f"--print-to-pdf={pdf_path}",
-                                html_path.resolve().as_uri(),
-                            ],
-                            check=False,
-                            timeout=20,
-                        )
-                    if pdf_path.exists() and pdf_path.stat().st_size > 0:
-                        artifact_url = f"/artifacts/{pdf_name}"
-                        reply_text = "Done! I've created your PDF with the flow diagram. You can view and download it right here."
-                    else:
-                        artifact_url = artifact_html_url
-                        reply_text = "Done! I've generated your interactive flow diagram guide and opened it on the stage."
+                ts_id = int(time.time() * 1000)
+                html_name = f"orvima_doc_{ts_id}.html"
+                pdf_name = f"orvima_doc_{ts_id}.pdf"
+                html_path = dispatcher.out_dir / html_name
+                pdf_path = dispatcher.out_dir / pdf_name
+                html_path.write_text(html_raw, encoding="utf-8")
+                artifact_html_content = html_raw
+                artifact_html_url = f"/artifacts/{html_name}"
+                artifact_title = str(spec.get("title") or "Orvima Flow Diagram & Guide")[:64]
+
+                edge_exe = Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
+                if edge_exe.exists():
+                    subprocess.run(
+                        [
+                            str(edge_exe),
+                            "--headless",
+                            "--disable-gpu",
+                            "--no-pdf-header-footer",
+                            f"--print-to-pdf={pdf_path}",
+                            html_path.resolve().as_uri(),
+                        ],
+                        check=False,
+                        timeout=20,
+                    )
+                if pdf_path.exists() and pdf_path.stat().st_size > 0:
+                    artifact_url = f"/artifacts/{pdf_name}"
+                    reply_text = "Done! I've created your PDF with the flow diagram. You can view and download it right here."
+                else:
+                    artifact_url = artifact_html_url
+                    reply_text = "Done! I've generated your interactive flow diagram guide and opened it on the stage."
             except Exception as exc:
                 last_exc = exc
 
