@@ -1,0 +1,126 @@
+import threading
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+from bhaasm.voice.adapter import AudioChunk, KokoroBackendAdapter, TtsBackendAdapter
+from bhaasm.voice.benchmark import FIXED_CORPUS
+from bhaasm.voice.discourse import classify_utterance_intent, detect_emotion_and_delivery
+from bhaasm.voice.engine import GoatTtsEngine
+from bhaasm.voice.normalizer import TextNormalizer
+from bhaasm.voice.postprocess import concat_with_fade, measure_audio
+from bhaasm.voice.prosody import plan_phrases_and_pauses
+from bhaasm.voice.speech_plan import (
+    EmotionLabel,
+    EmotionSpec,
+    EmphasisSpan,
+    SpeechPlan,
+    UtteranceIntent,
+    validate_speech_plan,
+)
+
+
+class _MockAdapter(TtsBackendAdapter):
+    def __init__(self) -> None:
+        self.voice = "orvima_core"
+        self.lang = "en"
+
+    def load_model(self) -> None:
+        pass
+
+    def unload_model(self) -> None:
+        pass
+
+    def get_capabilities(self) -> dict:
+        return {
+            "backend": "mock",
+            "repo_id": "mock-v1",
+            "supported_controls": ["speed", "voice_embedding_blend", "lang_code", "streaming_chunks"],
+            "unsupported_controls": ["native_f0_contour"],
+        }
+
+    def set_voice(self, profile_id: str) -> None:
+        self.voice = profile_id
+
+    def set_language(self, language: str) -> None:
+        self.lang = language
+
+    def generate(self, text: str, *, speed: float = 1.05) -> tuple[np.ndarray, int]:
+        t = np.linspace(0, 0.25, 6000, dtype=np.float32)
+        return (0.2 * np.sin(2 * np.pi * 220 * t)).astype(np.float32), 24000
+
+    def generate_stream(self, phrases, *, cancel_event=None):
+        for idx, (txt, spd, pause_ms) in enumerate(phrases):
+            if cancel_event is not None and cancel_event.is_set():
+                return
+            pcm, sr = self.generate(txt, speed=spd)
+            yield AudioChunk(samples=pcm, sample_rate=sr, phrase_index=idx, is_final=(idx == len(phrases) - 1))
+
+    def cancel(self, cancel_event: threading.Event) -> None:
+        cancel_event.set()
+
+
+class TestGoatTts(unittest.TestCase):
+    def test_normalizer_coda_and_context_rules(self) -> None:
+        norm = TextNormalizer()
+        res = norm.normalize("In 2026, RTX 5070 and Qwen3-TTS saved $5,000 for BHAASM and NEBULA-FS.")
+        self.assertIn("twenty twenty six", res.normalized)
+        self.assertIn("R T X fifty seventy", res.normalized)
+        self.assertIn("Chwen three T T S", res.normalized)
+        self.assertIn("five thousand dollars", res.normalized)
+        self.assertIn("Nebula F S", res.normalized)
+
+    def test_discourse_and_neutral_fallback(self) -> None:
+        intent = classify_utterance_intent("Wait, are you serious?")
+        self.assertEqual(intent, UtteranceIntent.QUESTION)
+        emo, deliv, _ = detect_emotion_and_delivery("Wait, are you serious?", intent)
+        self.assertEqual(emo.primary, EmotionLabel.SURPRISED)
+        self.assertEqual(deliv.pitch_contour.value, "rising_final")
+
+        # Ambiguous exclamation should stay neutral
+        emo2, _, _ = detect_emotion_and_delivery("Open the file!", UtteranceIntent.EXCLAMATION)
+        self.assertEqual(emo2.primary, EmotionLabel.NEUTRAL)
+
+    def test_speech_plan_validation_clamps_and_fallbacks(self) -> None:
+        plan = SpeechPlan(
+            utterance_id="u1",
+            text="Hi",
+            normalized_text="Hi",
+            speaker_profile="nonexistent_voice",
+            emotion=EmotionSpec(primary=EmotionLabel.EXCITED, intensity=5.0, confidence=0.1),
+            emphasis=[EmphasisSpan(text_span="Hi", strength=2.0, start_char=-1, end_char=99)],
+        )
+        rep = validate_speech_plan(plan, available_profiles=frozenset({"orvima_core"}))
+        self.assertEqual(rep.plan.speaker_profile, "orvima_core")
+        self.assertEqual(rep.plan.emotion.primary, EmotionLabel.NEUTRAL)
+        self.assertEqual(rep.plan.emphasis[0].strength, 1.0)
+        self.assertIsNone(rep.plan.emphasis[0].start_char)
+        self.assertIn("native_f0_contour", rep.unsupported_controls)
+
+    def test_kokoro_capability_audit_is_honest(self) -> None:
+        caps = KokoroBackendAdapter().get_capabilities()
+        self.assertIn("speed", caps["supported_controls"])
+        self.assertIn("native_f0_contour", caps["unsupported_controls"])
+        self.assertIn("zero_shot_cloning", caps["unsupported_controls"])
+
+    def test_chunk_continuity_and_cancellation(self) -> None:
+        engine = GoatTtsEngine(adapter=_MockAdapter())
+        rep, stream = engine.synthesize_stream("First sentence here. Second sentence here.")
+        self.assertGreaterEqual(len(rep.plan.phrases), 2)
+        first = next(stream)
+        self.assertTrue(engine.cancel(rep.plan.utterance_id))
+        remaining = list(stream)
+        self.assertEqual(remaining, [])
+
+        merged = concat_with_fade([first.samples, first.samples], 24000)
+        stats = measure_audio(merged, 24000)
+        self.assertEqual(stats.clipped_samples, 0)
+        self.assertEqual(stats.boundary_clicks, 0)
+
+    def test_fixed_corpus_has_all_15_categories(self) -> None:
+        self.assertEqual(len(FIXED_CORPUS), 15)
+
+
+if __name__ == "__main__":
+    unittest.main()

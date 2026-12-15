@@ -1,0 +1,188 @@
+"""Backend abstraction & Kokoro-82M capability adapter (Section 10.4 & Phase 5)."""
+
+from __future__ import annotations
+
+import threading
+from abc import ABC, abstractmethod
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from bhaasm.voice.profiles import VoiceProfile, get_voice_profile
+
+
+@dataclass
+class AudioChunk:
+    samples: np.ndarray
+    sample_rate: int
+    phrase_index: int
+    is_final: bool = False
+
+
+class TtsBackendAdapter(ABC):
+    """Common interface for replaceable acoustic TTS backends (Section 10.4)."""
+
+    @abstractmethod
+    def load_model(self) -> None: ...
+
+    @abstractmethod
+    def unload_model(self) -> None: ...
+
+    @abstractmethod
+    def get_capabilities(self) -> dict[str, Any]: ...
+
+    @abstractmethod
+    def set_voice(self, profile_id: str) -> None: ...
+
+    @abstractmethod
+    def set_language(self, language: str) -> None: ...
+
+    @abstractmethod
+    def generate(self, text: str, *, speed: float = 1.05) -> tuple[np.ndarray, int]: ...
+
+    @abstractmethod
+    def generate_stream(
+        self,
+        phrases: list[tuple[str, float, int]],
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> Iterator[AudioChunk]: ...
+
+    @abstractmethod
+    def cancel(self, cancel_event: threading.Event) -> None: ...
+
+
+class KokoroBackendAdapter(TtsBackendAdapter):
+    """Kokoro-82M backend with explicit capability reporting and tensor blending."""
+
+    SAMPLE_RATE = 24000
+    SUPPORTED_CONTROLS = frozenset({"speed", "voice_embedding_blend", "lang_code", "streaming_chunks"})
+    UNSUPPORTED_CONTROLS = (
+        "native_f0_contour",
+        "native_emotion_conditioning",
+        "zero_shot_cloning",
+        "breathiness_control",
+    )
+
+    def __init__(self, cache_dir: Path | None = None) -> None:
+        self.cache_dir = cache_dir or (Path.home() / ".bhaasm" / "voices")
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self._pipeline: Any = None
+        self._voice_cache: dict[str, Any] = {}
+        self._profile: VoiceProfile = get_voice_profile("orvima_core")
+        self._language: str = "en"
+        self._device: str = "cpu"
+
+    def load_model(self) -> None:
+        if self._pipeline is None:
+            import torch
+            from kokoro import KPipeline
+
+            self._device = "cuda" if torch.cuda.is_available() else "cpu"
+            lang_code = "b" if self._language.startswith("en-GB") else "a"
+            self._pipeline = KPipeline(lang_code=lang_code, repo_id="hexgrad/Kokoro-82M", device=self._device)
+
+    def unload_model(self) -> None:
+        self._pipeline = None
+        self._voice_cache.clear()
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+
+    def get_capabilities(self) -> dict[str, Any]:
+        return {
+            "backend": "kokoro_82m",
+            "repo_id": "hexgrad/Kokoro-82M",
+            "license": "Apache-2.0",
+            "sample_rate": self.SAMPLE_RATE,
+            "loaded": self._pipeline is not None,
+            "device": self._device,
+            "supported_controls": sorted(self.SUPPORTED_CONTROLS),
+            "unsupported_controls": list(self.UNSUPPORTED_CONTROLS),
+            "active_profile": self._profile.profile_id,
+        }
+
+    def set_voice(self, profile_id: str) -> None:
+        self._profile = get_voice_profile(profile_id)
+
+    def set_language(self, language: str) -> None:
+        self._language = language or "en"
+
+    def _get_voice_tensor(self) -> Any:
+        pid = self._profile.profile_id
+        if pid in self._voice_cache:
+            return self._voice_cache[pid]
+
+        import torch
+
+        pt_path = self.cache_dir / f"{pid}.pt"
+        if pt_path.exists():
+            tensor = torch.load(pt_path, map_location="cpu", weights_only=True)
+            self._voice_cache[pid] = tensor
+            return tensor
+
+        self.load_model()
+        blended = None
+        total_w = sum(w for _, w in self._profile.components) or 1.0
+        for voice_id, weight in self._profile.components:
+            v_tensor = self._pipeline.load_voice(voice_id).float()
+            scaled = v_tensor * (weight / total_w)
+            blended = scaled if blended is None else (blended + scaled)
+
+        assert blended is not None
+        torch.save(blended, pt_path)
+        self._voice_cache[pid] = blended
+        return blended
+
+    def generate(self, text: str, *, speed: float = 1.05) -> tuple[np.ndarray, int]:
+        self.load_model()
+        voice_tensor = self._get_voice_tensor()
+        parts: list[np.ndarray] = []
+        for _gs, _ps, audio in self._pipeline(text, voice=voice_tensor, speed=speed):
+            if audio is not None and len(audio) > 0:
+                arr = audio.detach().cpu().numpy() if hasattr(audio, "detach") else np.asarray(audio, dtype=np.float32)
+                parts.append(arr.astype(np.float32))
+        if not parts:
+            return np.zeros(0, dtype=np.float32), self.SAMPLE_RATE
+        return np.concatenate(parts), self.SAMPLE_RATE
+
+    def generate_stream(
+        self,
+        phrases: list[tuple[str, float, int]],
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> Iterator[AudioChunk]:
+        self.load_model()
+        voice_tensor = self._get_voice_tensor()
+        total = len(phrases)
+        for idx, (phrase_text, speed, pause_ms) in enumerate(phrases):
+            if cancel_event is not None and cancel_event.is_set():
+                return
+            parts: list[np.ndarray] = []
+            for _gs, _ps, audio in self._pipeline(phrase_text, voice=voice_tensor, speed=speed):
+                if cancel_event is not None and cancel_event.is_set():
+                    return
+                if audio is not None and len(audio) > 0:
+                    arr = audio.detach().cpu().numpy() if hasattr(audio, "detach") else np.asarray(audio, dtype=np.float32)
+                    parts.append(arr.astype(np.float32))
+            if parts:
+                pcm = np.concatenate(parts)
+                if pause_ms > 0:
+                    silence = np.zeros(int(self.SAMPLE_RATE * (pause_ms / 1000.0)), dtype=np.float32)
+                    pcm = np.concatenate([pcm, silence])
+                yield AudioChunk(
+                    samples=pcm,
+                    sample_rate=self.SAMPLE_RATE,
+                    phrase_index=idx,
+                    is_final=(idx == total - 1),
+                )
+
+    def cancel(self, cancel_event: threading.Event) -> None:
+        cancel_event.set()

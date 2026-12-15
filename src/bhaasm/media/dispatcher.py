@@ -310,11 +310,16 @@ class MediaDispatcher:
     def _generate_voice(self, prompt: str, *, stem: str, voice: str = "orvima_core") -> dict[str, Any]:
         out_path = self.out_dir / f"{stem}.mp3"
         try:
-            from .voice_engine import OrvimaVoiceEngine
+            from bhaasm.voice import GoatTtsEngine
 
-            if not hasattr(self, "_voice_engine"):
-                self._voice_engine = OrvimaVoiceEngine()
-            return self._voice_engine.synthesize(prompt, out_path, preset=voice)
+            if not hasattr(self, "_goat_tts"):
+                self._goat_tts = GoatTtsEngine()
+            result, _telemetry = self._goat_tts.synthesize_to_file(
+                prompt,
+                out_path,
+                speaker_profile=voice,
+            )
+            return result
         except Exception:
             import edge_tts
 

@@ -5,11 +5,12 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
 from bhaasm.media.capabilities import probe_capabilities
 from bhaasm.media.dispatcher import MediaDispatcher
+from bhaasm.voice import GoatTtsEngine, VOICE_PROFILES
 
 
 class MediaGenerateRequest(BaseModel):
@@ -29,6 +30,7 @@ class MediaGenerateRequest(BaseModel):
 def create_app(out_dir: str | Path | None = None) -> FastAPI:
     app = FastAPI(title="Bhaasm Capability-Aware Media Worker", version="1.0.0")
     dispatcher = MediaDispatcher(out_dir=out_dir)
+    goat_tts = GoatTtsEngine()
 
     @app.get("/health")
     def health() -> dict[str, Any]:
@@ -63,6 +65,54 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
         if not target.exists():
             raise HTTPException(status_code=404, detail="artifact not found")
         return FileResponse(target)
+
+    @app.get("/voice/capabilities")
+    def voice_capabilities() -> dict[str, Any]:
+        return goat_tts.adapter.get_capabilities()
+
+    @app.get("/voice/profiles")
+    def voice_profiles() -> dict[str, Any]:
+        return {
+            k: {
+                "profile_id": v.profile_id,
+                "backend": v.backend,
+                "language": v.language,
+                "default_rate": v.default_rate,
+                "supported_controls": sorted(v.supported_controls),
+            }
+            for k, v in VOICE_PROFILES.items()
+            if k != "default"
+        }
+
+    @app.post("/voice/plan")
+    def voice_plan(req: MediaGenerateRequest) -> dict[str, Any]:
+        rep = goat_tts.build_plan(req.prompt)
+        return {
+            "valid": rep.valid,
+            "warnings": rep.warnings,
+            "applied_controls": rep.applied_controls,
+            "unsupported_controls": rep.unsupported_controls,
+            "plan": rep.plan.to_dict(),
+        }
+
+    @app.post("/voice/cancel/{utterance_id}")
+    def voice_cancel(utterance_id: str) -> dict[str, Any]:
+        return {"ok": True, "cancelled": goat_tts.cancel(utterance_id)}
+
+    @app.post("/voice/stream")
+    def voice_stream(req: MediaGenerateRequest):
+        rep, chunks = goat_tts.synthesize_stream(req.prompt)
+
+        def _pcm_stream():
+            for ch in chunks:
+                pcm16 = (ch.samples.clip(-1.0, 1.0) * 32767.0).astype("<i2")
+                yield pcm16.tobytes()
+
+        return StreamingResponse(
+            _pcm_stream(),
+            media_type="audio/L16;rate=24000;channels=1",
+            headers={"X-Orvima-Utterance-Id": rep.plan.utterance_id},
+        )
 
     return app
 
