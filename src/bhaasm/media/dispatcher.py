@@ -307,36 +307,44 @@ class MediaDispatcher:
             "height": height,
         }
 
-    def _generate_voice(self, prompt: str, *, stem: str, voice: str = "en-US-AndrewNeural") -> dict[str, Any]:
-        import edge_tts
-
+    def _generate_voice(self, prompt: str, *, stem: str, voice: str = "orvima_core") -> dict[str, Any]:
         out_path = self.out_dir / f"{stem}.mp3"
-
-        async def _run() -> None:
-            comm = edge_tts.Communicate(prompt, voice=voice)
-            await comm.save(str(out_path))
-
         try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = None
+            from .voice_engine import OrvimaVoiceEngine
 
-        if loop and loop.is_running():
-            import concurrent.futures
+            if not hasattr(self, "_voice_engine"):
+                self._voice_engine = OrvimaVoiceEngine()
+            return self._voice_engine.synthesize(prompt, out_path, preset=voice)
+        except Exception:
+            import edge_tts
 
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-                pool.submit(lambda: asyncio.run(_run())).result(timeout=60)
-        else:
-            asyncio.run(_run())
+            fallback_voice = "en-US-AvaMultilingualNeural" if voice.startswith("orvima") else voice
 
-        return {
-            "ok": out_path.exists(),
-            "kind": "voice",
-            "mode": "edge_tts",
-            "executed_on": "local_host",
-            "file": str(out_path),
-            "voice": voice,
-        }
+            async def _run() -> None:
+                comm = edge_tts.Communicate(prompt, voice=fallback_voice)
+                await comm.save(str(out_path))
+
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+
+            if loop and loop.is_running():
+                import concurrent.futures
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                    pool.submit(lambda: asyncio.run(_run())).result(timeout=60)
+            else:
+                asyncio.run(_run())
+
+            return {
+                "ok": out_path.exists(),
+                "kind": "voice",
+                "mode": "edge_tts",
+                "executed_on": "local_host",
+                "file": str(out_path),
+                "voice": fallback_voice,
+            }
 
     def generate(
         self,
