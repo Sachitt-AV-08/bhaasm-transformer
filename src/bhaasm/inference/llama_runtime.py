@@ -66,16 +66,26 @@ class BhaasmLlamaClient:
         enable_thinking: bool = False,
         stop: list[str] | None = None,
     ) -> str:
+        model_name = self.model
+        if "11434" in self.v1_url and ":" not in model_name:
+            try:
+                m_res = httpx.get(f"{self.v1_url}/models", timeout=2.0)
+                if m_res.status_code == 200:
+                    ids = [str(m.get("id", "")) for m in (m_res.json().get("data") or []) if m.get("id")]
+                    model_name = next((i for i in ids if "bhaasm" in i.lower()), ids[0] if ids else model_name)
+            except Exception:
+                pass
         payload: dict[str, Any] = {
-            "model": self.model,
+            "model": model_name,
             "messages": messages,
             "max_tokens": max_tokens,
             "temperature": temperature,
+            "think": enable_thinking,
             "chat_template_kwargs": {"enable_thinking": enable_thinking},
         }
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
-        if grammar:
+        if grammar and "11434" not in self.v1_url:
             payload["grammar"] = grammar
         if stop:
             payload["stop"] = stop
@@ -120,12 +130,14 @@ class BhaasmLlamaClient:
                 user_msg += f"\nPrevious script:\n{last_code}\nFix compiler error:\n{feedback}"
             code = self.chat(
                 [{"role": "system", "content": sys_msg}, {"role": "user", "content": user_msg}],
-                max_tokens=96,
+                max_tokens=192,
                 temperature=0.15,
                 grammar=grammar,
                 enable_thinking=False,
-                stop=["\n\n"],
             )
+            if code.startswith("```"):
+                lines = [ln for ln in code.splitlines() if not ln.strip().startswith("```")]
+                code = "\n".join(lines).strip()
             # Strip accidental markdown fence if any slipped in
             code = re.sub(r"^```[a-zA-Z]*\n?|```$", "", code.strip()).strip()
             last_code = code
