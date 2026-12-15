@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from bhaasm.media.capabilities import probe_capabilities
 from bhaasm.media.dispatcher import MediaDispatcher
 from bhaasm.voice import GoatTtsEngine, VOICE_PROFILES, WhisperSttEngine
+from bhaasm.voice.postprocess import finish_audio_to_mp3
 
 
 class MediaGenerateRequest(BaseModel):
@@ -47,6 +48,27 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
                 pass
             try:
                 goat_tts.adapter.load_model()
+                goat_tts.adapter.generate("Hi.")
+            except Exception:
+                pass
+            try:
+                ollama_base = os.getenv("BHAASM_VOICE_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
+                voice_model = os.getenv("BHAASM_VOICE_LLM_MODEL", "qwen2.5:3b")
+                req_obj = urllib.request.Request(
+                    f"{ollama_base}/api/chat",
+                    data=json.dumps(
+                        {
+                            "model": voice_model,
+                            "keep_alive": "30m",
+                            "stream": False,
+                            "options": {"num_ctx": 2048, "num_predict": 1},
+                            "messages": [{"role": "user", "content": "hi"}],
+                        }
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                urllib.request.urlopen(req_obj, timeout=45).read()
             except Exception:
                 pass
 
@@ -186,34 +208,54 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
             {"role": "user", "content": transcript},
         ]
 
-        # Prefer local GPU Ollama (bhaasm:v2.1, ~0.3s) for real-time voice turns;
-        # fall back to Pi / remote Bhaasm URL only if local Ollama is unavailable.
-        local_ollama = os.getenv("BHAASM_VOICE_LLM_URL", "http://127.0.0.1:11434/v1").rstrip("/")
-        local_model = os.getenv("BHAASM_VOICE_LLM_MODEL", "bhaasm:v2.1")
+        # Prefer local GPU Ollama native /api/chat (num_ctx=2048 so it stays 100% in VRAM, ~0.4s);
+        # fall back to Pi / remote Bhaasm OpenAI-compatible URL only if local Ollama is unavailable.
+        ollama_base = os.getenv("BHAASM_VOICE_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
+        voice_model = os.getenv("BHAASM_VOICE_LLM_MODEL", "qwen2.5:3b")
         fallback_base = (bhaasm_url or os.getenv("BHAASM_LLM_URL", "http://192.168.31.32:8765/v1")).rstrip("/")
-        candidates = [(local_ollama, local_model, 12)]
-        if fallback_base != local_ollama:
-            candidates.append((fallback_base, "bhaasm", 45))
 
         reply_text = ""
         last_exc: Exception | None = None
-        for base_url, model_name, timeout_s in candidates:
+        try:
+            payload = json.dumps(
+                {
+                    "model": voice_model,
+                    "think": False,
+                    "keep_alive": "30m",
+                    "stream": False,
+                    "options": {"num_ctx": 2048, "num_predict": 64, "temperature": 0.7},
+                    "messages": messages,
+                }
+            ).encode("utf-8")
+            req_obj = urllib.request.Request(
+                f"{ollama_base}/api/chat",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_obj, timeout=15) as resp:
+                llm_data = json.loads(resp.read().decode("utf-8"))
+            reply_text = (llm_data.get("message", {}).get("content", "") or "").strip()
+        except Exception as exc:
+            last_exc = exc
+
+        if not reply_text:
             try:
                 payload = json.dumps(
                     {
-                        "model": model_name,
+                        "model": "bhaasm",
                         "messages": messages,
                         "temperature": 0.7,
-                        "max_tokens": 120,
+                        "max_tokens": 90,
                     }
                 ).encode("utf-8")
                 req_obj = urllib.request.Request(
-                    f"{base_url}/chat/completions",
+                    f"{fallback_base}/chat/completions",
                     data=payload,
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
-                with urllib.request.urlopen(req_obj, timeout=timeout_s) as resp:
+                with urllib.request.urlopen(req_obj, timeout=45) as resp:
                     llm_data = json.loads(resp.read().decode("utf-8"))
                 reply_text = (
                     llm_data.get("choices", [{}])[0]
@@ -221,10 +263,9 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
                     .get("content", "")
                     .strip()
                 )
-                if reply_text:
-                    break
             except Exception as exc:
                 last_exc = exc
+
         if not reply_text and last_exc is not None:
             raise HTTPException(status_code=502, detail=f"voice LLM failed: {last_exc}") from last_exc
         llm_ms = (time.perf_counter() - t_llm) * 1000.0
@@ -232,7 +273,10 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
         t_tts = time.perf_counter()
         out_name = f"voice_turn_{int(time.time() * 1000)}.mp3"
         out_path = dispatcher.out_dir / out_name
-        goat_tts.synthesize_to_file(reply_text or "I didn't catch that.", out_path, speaker_profile=speaker_profile)
+        goat_tts.adapter.set_voice(speaker_profile)
+        norm_reply = goat_tts.normalizer.normalize(reply_text or "I didn't catch that.").normalized
+        pcm, sr = goat_tts.adapter.generate(norm_reply)
+        finish_audio_to_mp3(pcm, sr, out_path)
         tts_ms = (time.perf_counter() - t_tts) * 1000.0
 
         return {
