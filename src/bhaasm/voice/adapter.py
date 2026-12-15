@@ -189,20 +189,20 @@ class KokoroBackendAdapter(TtsBackendAdapter):
 
 
 class ChatterboxBackendAdapter(TtsBackendAdapter):
-    """Tier-1 GPU conversational TTS backend using Chatterbox-Turbo."""
+    """Tier-1 GPU conversational TTS backend using Chatterbox-Turbo + warm reference voice."""
 
     SAMPLE_RATE = 24000
     SUPPORTED_CONTROLS = frozenset(
-        {"native_emotion_conditioning", "voice_embedding_blend", "streaming_chunks", "zero_shot_cloning"}
+        {"paralinguistic_tags", "voice_embedding_blend", "streaming_chunks", "zero_shot_cloning"}
     )
-    UNSUPPORTED_CONTROLS = ("native_f0_contour", "speed")
+    UNSUPPORTED_CONTROLS = ("native_f0_contour", "native_emotion_conditioning", "speed")
 
     def __init__(self, reference_wav: Path | None = None) -> None:
         self._model: Any = None
         self._device: str = "cuda"
         self._profile: VoiceProfile = get_voice_profile("orvima_core")
         self._language: str = "en"
-        self._reference_wav = reference_wav
+        self._reference_wav = reference_wav or (Path.home() / ".bhaasm" / "voices" / "orvima_ref.wav")
 
     def load_model(self) -> None:
         if self._model is None:
@@ -211,6 +211,38 @@ class ChatterboxBackendAdapter(TtsBackendAdapter):
 
             self._device = "cuda" if torch.cuda.is_available() else "cpu"
             self._model = ChatterboxTurboTTS.from_pretrained(device=self._device)
+            tok = getattr(getattr(self._model, "s3gen", None), "tokenizer", None)
+            if tok is not None and not getattr(tok, "_float32_patched", False):
+                orig_log_mel = tok.log_mel_spectrogram
+
+                def _log_mel_f32(audio: Any, *args: Any, **kwargs: Any) -> Any:
+                    audio = audio.float() if torch.is_tensor(audio) else torch.as_tensor(audio, dtype=torch.float32)
+                    return orig_log_mel(audio, *args, **kwargs)
+
+                tok.log_mel_spectrogram = _log_mel_f32
+                tok._float32_patched = True
+
+            import numpy as np
+
+            if hasattr(self._model, "norm_loudness") and not getattr(self._model, "_norm_f32_patched", False):
+                orig_norm = self._model.norm_loudness
+
+                def _norm_f32(wav: Any, sr: int, *args: Any, **kwargs: Any) -> Any:
+                    return np.asarray(orig_norm(wav, sr, *args, **kwargs), dtype=np.float32)
+
+                self._model.norm_loudness = _norm_f32
+                self._model._norm_f32_patched = True
+
+            ve = getattr(self._model, "ve", None)
+            if ve is not None and hasattr(ve, "embeds_from_wavs") and not getattr(ve, "_float32_patched", False):
+                orig_embeds = ve.embeds_from_wavs
+
+                def _embeds_f32(wavs: Any, *args: Any, **kwargs: Any) -> Any:
+                    wavs_f32 = [np.asarray(w, dtype=np.float32) for w in wavs]
+                    return orig_embeds(wavs_f32, *args, **kwargs)
+
+                ve.embeds_from_wavs = _embeds_f32
+                ve._float32_patched = True
 
     def unload_model(self) -> None:
         self._model = None
@@ -253,8 +285,9 @@ class ChatterboxBackendAdapter(TtsBackendAdapter):
         wav_t = self._model.generate(
             text,
             audio_prompt_path=ref,
-            exaggeration=max(0.0, min(1.0, float(exaggeration))),
-            cfg_weight=0.45,
+            temperature=0.82,
+            top_p=0.95,
+            repetition_penalty=1.15,
         )
         arr = wav_t.squeeze().detach().cpu().numpy().astype(np.float32)
         sr = int(getattr(self._model, "sr", self.SAMPLE_RATE))

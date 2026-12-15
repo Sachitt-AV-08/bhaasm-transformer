@@ -106,8 +106,9 @@ class TestGoatTts(unittest.TestCase):
 
         cb_caps = ChatterboxBackendAdapter().get_capabilities()
         self.assertEqual(cb_caps["backend"], "chatterbox_turbo")
-        self.assertIn("native_emotion_conditioning", cb_caps["supported_controls"])
+        self.assertIn("paralinguistic_tags", cb_caps["supported_controls"])
         self.assertIn("zero_shot_cloning", cb_caps["supported_controls"])
+        self.assertIn("native_emotion_conditioning", cb_caps["unsupported_controls"])
 
     def test_chunk_continuity_and_cancellation(self) -> None:
         engine = GoatTtsEngine(adapter=_MockAdapter())
