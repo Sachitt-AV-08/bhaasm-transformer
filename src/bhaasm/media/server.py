@@ -216,8 +216,8 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
             {
                 "role": "system",
                 "content": (
-                    "You are Orvima, a concise, warm, helpful conversational voice assistant. "
-                    "Remember everything in the conversation history. "
+                    "You are Orvima, a concise, warm, capable conversational voice assistant that can generate PDFs, "
+                    "flow diagrams, and study materials directly. Remember everything in the conversation history. "
                     "Reply naturally in 1 to 2 short spoken sentences without markdown or bullet points."
                 ),
             },
@@ -226,11 +226,19 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
         ]
 
         recent_user_text = " ".join(
-            [m["content"] for m in parsed_history if m["role"] == "user"][-3:] + [transcript]
+            [m["content"] for m in parsed_history if m["role"] == "user"][-4:] + [transcript]
         )
         wants_doc = bool(
-            re.search(r"\b(pdf|flow\s*diagram|flowchart|diagram|cheat\s*sheet|study\s*guide|document)\b", recent_user_text, re.I)
-            and re.search(r"\b(prepare|create|make|generate|build|proceed|ready|give|export|do it|yes|please)\b", transcript, re.I)
+            re.search(
+                r"\b(pdf|flow\s*diagram|flowchart|diagram|cheat\s*sheet|study\s*guide|study\s*material|notes|document|slides|report)\b",
+                recent_user_text,
+                re.I,
+            )
+            and re.search(
+                r"\b(prepare|create|make|generate|build|proceed|ready|give|export|write|draw|do it|yes|please|can you)\b",
+                transcript,
+                re.I,
+            )
         )
 
         # Prefer local GPU Ollama native /api/chat (num_ctx=2048 so it stays 100% in VRAM, ~0.4s);
@@ -273,6 +281,12 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
                     doc_data = json.loads(resp.read().decode("utf-8"))
                 html_raw = (doc_data.get("message", {}).get("content", "") or "").strip()
                 html_raw = re.sub(r"^```(?:html)?\s*|\s*```$", "", html_raw, flags=re.I).strip()
+                if html_raw and "<html" not in html_raw.lower() and "<!doctype" not in html_raw.lower():
+                    html_raw = (
+                        "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+                        "<style>body{font-family:Segoe UI,Arial,sans-serif;max-width:820px;margin:32px auto;padding:0 20px;color:#111;line-height:1.55;}</style>"
+                        f"</head><body>{html_raw}</body></html>"
+                    )
                 if "<html" in html_raw.lower() or "<!doctype" in html_raw.lower():
                     ts_id = int(time.time() * 1000)
                     html_name = f"orvima_doc_{ts_id}.html"
