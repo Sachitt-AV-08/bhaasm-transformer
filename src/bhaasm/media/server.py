@@ -1,16 +1,20 @@
 from __future__ import annotations
 
 import argparse
+import os
+import time
+import urllib.request
+import json
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
 from bhaasm.media.capabilities import probe_capabilities
 from bhaasm.media.dispatcher import MediaDispatcher
-from bhaasm.voice import GoatTtsEngine, VOICE_PROFILES
+from bhaasm.voice import GoatTtsEngine, VOICE_PROFILES, WhisperSttEngine
 
 
 class MediaGenerateRequest(BaseModel):
@@ -31,6 +35,7 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
     app = FastAPI(title="Bhaasm Capability-Aware Media Worker", version="1.0.0")
     dispatcher = MediaDispatcher(out_dir=out_dir)
     goat_tts = GoatTtsEngine()
+    stt_engine = WhisperSttEngine()
 
     @app.get("/health")
     def health() -> dict[str, Any]:
@@ -113,6 +118,97 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
             media_type="audio/L16;rate=24000;channels=1",
             headers={"X-Orvima-Utterance-Id": rep.plan.utterance_id},
         )
+
+    @app.get("/voice/stt/capabilities")
+    def voice_stt_capabilities() -> dict[str, Any]:
+        return stt_engine.get_capabilities()
+
+    @app.post("/voice/transcribe")
+    @app.post("/v1/audio/transcriptions")
+    async def voice_transcribe(
+        file: UploadFile = File(...),
+        language: str = Form("en"),
+    ) -> dict[str, Any]:
+        data = await file.read()
+        if not data:
+            raise HTTPException(status_code=400, detail="empty audio upload")
+        res = stt_engine.transcribe_bytes(data, filename=file.filename or "audio.webm", language=language)
+        return res.to_dict()
+
+    @app.post("/voice/converse")
+    async def voice_converse(
+        file: UploadFile = File(...),
+        language: str = Form("en"),
+        bhaasm_url: str = Form(""),
+        speaker_profile: str = Form("orvima_core"),
+    ) -> dict[str, Any]:
+        data = await file.read()
+        if not data:
+            raise HTTPException(status_code=400, detail="empty audio upload")
+
+        stt_res = stt_engine.transcribe_bytes(data, filename=file.filename or "audio.webm", language=language)
+        transcript = stt_res.text.strip()
+        if not transcript:
+            return {
+                "ok": True,
+                "transcript": "",
+                "reply": "",
+                "audio_url": None,
+                "stt_ms": round(stt_res.latency_ms, 1),
+                "llm_ms": 0.0,
+                "tts_ms": 0.0,
+            }
+
+        llm_base = (bhaasm_url or os.getenv("BHAASM_LLM_URL", "http://192.168.31.32:8765/v1")).rstrip("/")
+        t_llm = time.perf_counter()
+        payload = json.dumps(
+            {
+                "model": "bhaasm",
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": (
+                            "You are Orvima, a concise, warm conversational voice assistant. "
+                            "Reply naturally in 1 to 3 short spoken sentences without markdown or bullet points."
+                        ),
+                    },
+                    {"role": "user", "content": transcript},
+                ],
+                "temperature": 0.7,
+                "max_tokens": 180,
+            }
+        ).encode("utf-8")
+        req_obj = urllib.request.Request(
+            f"{llm_base}/chat/completions",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_obj, timeout=45) as resp:
+            llm_data = json.loads(resp.read().decode("utf-8"))
+        reply_text = (
+            llm_data.get("choices", [{}])[0]
+            .get("message", {})
+            .get("content", "")
+            .strip()
+        )
+        llm_ms = (time.perf_counter() - t_llm) * 1000.0
+
+        t_tts = time.perf_counter()
+        out_name = f"voice_turn_{int(time.time() * 1000)}.mp3"
+        out_path = dispatcher.out_dir / out_name
+        goat_tts.synthesize_to_file(reply_text or "I didn't catch that.", out_path, speaker_profile=speaker_profile)
+        tts_ms = (time.perf_counter() - t_tts) * 1000.0
+
+        return {
+            "ok": True,
+            "transcript": transcript,
+            "reply": reply_text,
+            "audio_url": f"/artifacts/{out_name}",
+            "stt_ms": round(stt_res.latency_ms, 1),
+            "llm_ms": round(llm_ms, 1),
+            "tts_ms": round(tts_ms, 1),
+        }
 
     return app
 

@@ -127,6 +127,40 @@ class TestGoatTts(unittest.TestCase):
     def test_fixed_corpus_has_all_15_categories(self) -> None:
         self.assertEqual(len(FIXED_CORPUS), 15)
 
+    def test_stt_engine_capabilities_and_pcm16_decode(self) -> None:
+        from types import SimpleNamespace
+        from bhaasm.voice.stt import WhisperSttEngine
+
+        stt = WhisperSttEngine(model_size="base.en", device="cpu", compute_type="int8")
+        caps = stt.get_capabilities()
+        self.assertEqual(caps["backend"], "faster_whisper")
+        self.assertEqual(caps["model_size"], "base.en")
+        self.assertIn("webm", caps["supported_formats"])
+        self.assertIn("pcm16", caps["supported_formats"])
+
+        # Empty bytes should short-circuit without loading model
+        empty_res = stt.transcribe_bytes(b"", filename="clip.pcm16")
+        self.assertEqual(empty_res.text, "")
+
+        # Mock model for PCM16 decoding test
+        stt._model = SimpleNamespace(
+            transcribe=lambda arr, **kw: (
+                [SimpleNamespace(start=0.0, end=0.5, text=" Hello Orvima ")],
+                SimpleNamespace(language="en", language_probability=0.99, duration=0.5),
+            )
+        )
+        stt._active_device = "cpu"
+        pcm16 = (np.zeros(800, dtype=np.int16)).tobytes()
+        res = stt.transcribe_bytes(pcm16, filename="mic.pcm16")
+        self.assertEqual(res.text, "Hello Orvima")
+        self.assertEqual(res.language, "en")
+        self.assertEqual(len(res.segments), 1)
+
+    def test_normalizer_orvima_pronunciation(self) -> None:
+        norm = TextNormalizer()
+        res = norm.normalize("Hey, this is Orvima!")
+        self.assertIn("Orrvimah", res.normalized)
+
 
 if __name__ == "__main__":
     unittest.main()
