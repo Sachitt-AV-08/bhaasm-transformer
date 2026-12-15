@@ -12,7 +12,7 @@ from typing import Any
 
 import numpy as np
 
-from bhaasm.voice.adapter import AudioChunk, KokoroBackendAdapter, TtsBackendAdapter
+from bhaasm.voice.adapter import AudioChunk, ChatterboxBackendAdapter, KokoroBackendAdapter, TtsBackendAdapter, select_best_adapter
 from bhaasm.voice.discourse import classify_utterance_intent, detect_emotion_and_delivery
 from bhaasm.voice.normalizer import TextNormalizer
 from bhaasm.voice.postprocess import AudioStats, concat_with_fade, finish_audio_to_mp3, measure_audio
@@ -51,8 +51,9 @@ class GoatTtsEngine:
         self,
         adapter: TtsBackendAdapter | None = None,
         normalizer: TextNormalizer | None = None,
+        prefer_backend: str = "auto",
     ) -> None:
-        self.adapter = adapter or KokoroBackendAdapter()
+        self.adapter = adapter or select_best_adapter(prefer=prefer_backend)
         self.normalizer = normalizer or TextNormalizer()
         self._active_cancels: dict[str, threading.Event] = {}
         self._lock = threading.Lock()

@@ -186,3 +186,127 @@ class KokoroBackendAdapter(TtsBackendAdapter):
 
     def cancel(self, cancel_event: threading.Event) -> None:
         cancel_event.set()
+
+
+class ChatterboxBackendAdapter(TtsBackendAdapter):
+    """Tier-1 GPU conversational TTS backend using Chatterbox-Turbo."""
+
+    SAMPLE_RATE = 24000
+    SUPPORTED_CONTROLS = frozenset(
+        {"native_emotion_conditioning", "voice_embedding_blend", "streaming_chunks", "zero_shot_cloning"}
+    )
+    UNSUPPORTED_CONTROLS = ("native_f0_contour", "speed")
+
+    def __init__(self, reference_wav: Path | None = None) -> None:
+        self._model: Any = None
+        self._device: str = "cuda"
+        self._profile: VoiceProfile = get_voice_profile("orvima_core")
+        self._language: str = "en"
+        self._reference_wav = reference_wav
+
+    def load_model(self) -> None:
+        if self._model is None:
+            import torch
+            from chatterbox.tts_turbo import ChatterboxTurboTTS
+
+            self._device = "cuda" if torch.cuda.is_available() else "cpu"
+            self._model = ChatterboxTurboTTS.from_pretrained(device=self._device)
+
+    def unload_model(self) -> None:
+        self._model = None
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+
+    def get_capabilities(self) -> dict[str, Any]:
+        return {
+            "backend": "chatterbox_turbo",
+            "repo_id": "ResembleAI/chatterbox-turbo",
+            "license": "MIT",
+            "sample_rate": int(getattr(self._model, "sr", self.SAMPLE_RATE)),
+            "loaded": self._model is not None,
+            "device": self._device,
+            "supported_controls": sorted(self.SUPPORTED_CONTROLS),
+            "unsupported_controls": list(self.UNSUPPORTED_CONTROLS),
+            "active_profile": self._profile.profile_id,
+        }
+
+    def set_voice(self, profile_id: str) -> None:
+        self._profile = get_voice_profile(profile_id)
+
+    def set_language(self, language: str) -> None:
+        self._language = language or "en"
+
+    def generate(
+        self,
+        text: str,
+        *,
+        speed: float = 1.05,
+        exaggeration: float = 0.35,
+    ) -> tuple[np.ndarray, int]:
+        self.load_model()
+        ref = str(self._reference_wav) if self._reference_wav and self._reference_wav.exists() else None
+        wav_t = self._model.generate(
+            text,
+            audio_prompt_path=ref,
+            exaggeration=max(0.0, min(1.0, float(exaggeration))),
+            cfg_weight=0.45,
+        )
+        arr = wav_t.squeeze().detach().cpu().numpy().astype(np.float32)
+        sr = int(getattr(self._model, "sr", self.SAMPLE_RATE))
+        return arr, sr
+
+    def generate_stream(
+        self,
+        phrases: list[tuple[str, float, int]],
+        *,
+        cancel_event: threading.Event | None = None,
+        exaggeration: float = 0.35,
+    ) -> Iterator[AudioChunk]:
+        self.load_model()
+        total = len(phrases)
+        for idx, (phrase_text, speed, pause_ms) in enumerate(phrases):
+            if cancel_event is not None and cancel_event.is_set():
+                return
+            pcm, sr = self.generate(phrase_text, speed=speed, exaggeration=exaggeration)
+            if len(pcm) > 0:
+                if pause_ms > 0:
+                    silence = np.zeros(int(sr * (pause_ms / 1000.0)), dtype=np.float32)
+                    pcm = np.concatenate([pcm, silence])
+                yield AudioChunk(
+                    samples=pcm,
+                    sample_rate=sr,
+                    phrase_index=idx,
+                    is_final=(idx == total - 1),
+                )
+
+    def cancel(self, cancel_event: threading.Event) -> None:
+        cancel_event.set()
+
+
+def select_best_adapter(prefer: str = "auto") -> TtsBackendAdapter:
+    """Route Tier 1 (Chatterbox-Turbo GPU) vs Tier 2 (Kokoro-82M CPU/Edge) by device capability."""
+    pref = (prefer or "auto").strip().lower()
+    if pref == "kokoro":
+        return KokoroBackendAdapter()
+    if pref == "chatterbox":
+        return ChatterboxBackendAdapter()
+
+    try:
+        import importlib.util
+        import torch
+
+        if (
+            torch.cuda.is_available()
+            and importlib.util.find_spec("chatterbox") is not None
+        ):
+            free_b, _total_b = torch.cuda.mem_get_info()
+            if free_b >= 2_500_000_000:
+                return ChatterboxBackendAdapter()
+    except Exception:
+        pass
+    return KokoroBackendAdapter()

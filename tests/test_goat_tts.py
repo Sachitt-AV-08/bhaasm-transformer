@@ -4,7 +4,7 @@ from pathlib import Path
 
 import numpy as np
 
-from bhaasm.voice.adapter import AudioChunk, KokoroBackendAdapter, TtsBackendAdapter
+from bhaasm.voice.adapter import AudioChunk, ChatterboxBackendAdapter, KokoroBackendAdapter, TtsBackendAdapter
 from bhaasm.voice.benchmark import FIXED_CORPUS
 from bhaasm.voice.discourse import classify_utterance_intent, detect_emotion_and_delivery
 from bhaasm.voice.engine import GoatTtsEngine
@@ -103,6 +103,11 @@ class TestGoatTts(unittest.TestCase):
         self.assertIn("speed", caps["supported_controls"])
         self.assertIn("native_f0_contour", caps["unsupported_controls"])
         self.assertIn("zero_shot_cloning", caps["unsupported_controls"])
+
+        cb_caps = ChatterboxBackendAdapter().get_capabilities()
+        self.assertEqual(cb_caps["backend"], "chatterbox_turbo")
+        self.assertIn("native_emotion_conditioning", cb_caps["supported_controls"])
+        self.assertIn("zero_shot_cloning", cb_caps["supported_controls"])
 
     def test_chunk_continuity_and_cancellation(self) -> None:
         engine = GoatTtsEngine(adapter=_MockAdapter())
