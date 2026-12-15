@@ -6,6 +6,7 @@ import threading
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from dataclasses import dataclass
+import re
 from pathlib import Path
 from typing import Any
 
@@ -287,16 +288,19 @@ class ChatterboxBackendAdapter(TtsBackendAdapter):
         exaggeration: float = 0.35,
     ) -> tuple[np.ndarray, int]:
         self.load_model()
+        # Strip Kokoro Misaki IPA syntax [word](/ipa/) so Chatterbox never reads slashes/IPA literally
+        clean_text = re.sub(r"\[([^\]]+)\]\(/([^/]+)/\)", r"\1", text)
+        clean_text = re.sub(r"\bbhaasm\b", "bhusm", clean_text, flags=re.IGNORECASE)
         ref = str(self._reference_wav) if self._reference_wav and self._reference_wav.exists() else None
         prompt_path = None
         if ref and ref != self._prepared_ref:
             prompt_path = ref
             self._prepared_ref = ref
         wav_t = self._model.generate(
-            text,
+            clean_text,
             audio_prompt_path=prompt_path,
-            temperature=0.82,
-            top_p=0.95,
+            temperature=0.72,
+            top_p=0.92,
             repetition_penalty=1.15,
         )
         arr = wav_t.squeeze().detach().cpu().numpy().astype(np.float32)
