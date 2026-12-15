@@ -175,6 +175,25 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
         res = stt_engine.transcribe_bytes(data, filename=file.filename or "audio.webm", language=language)
         return res.to_dict()
 
+    @app.post("/voice/speak")
+    def voice_speak(
+        text: str = Form(...),
+        speaker_profile: str = Form("orvima_core"),
+    ) -> dict[str, Any]:
+        t_tts = time.perf_counter()
+        out_name = f"voice_turn_{int(time.time() * 1000)}.mp3"
+        out_path = dispatcher.out_dir / out_name
+        goat_tts.adapter.set_voice(speaker_profile)
+        norm_text = goat_tts.normalizer.normalize(text.strip() or "Done.").normalized
+        pcm, sr = goat_tts.adapter.generate(norm_text)
+        finish_audio_to_mp3(pcm, sr, out_path)
+        tts_ms = (time.perf_counter() - t_tts) * 1000.0
+        return {
+            "ok": True,
+            "audio_url": f"/artifacts/{out_name}",
+            "tts_ms": round(tts_ms, 1),
+        }
+
     @app.post("/voice/converse")
     async def voice_converse(
         file: UploadFile = File(...),
