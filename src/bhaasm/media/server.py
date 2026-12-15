@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import threading
 import time
 import urllib.request
-import json
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +37,20 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
     dispatcher = MediaDispatcher(out_dir=out_dir)
     goat_tts = GoatTtsEngine()
     stt_engine = WhisperSttEngine()
+
+    @app.on_event("startup")
+    def _prewarm_voice_engines() -> None:
+        def _warm() -> None:
+            try:
+                stt_engine.load_model()
+            except Exception:
+                pass
+            try:
+                goat_tts.adapter.load_model()
+            except Exception:
+                pass
+
+        threading.Thread(target=_warm, daemon=True).start()
 
     @app.get("/health")
     def health() -> dict[str, Any]:
@@ -159,39 +174,59 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
                 "tts_ms": 0.0,
             }
 
-        llm_base = (bhaasm_url or os.getenv("BHAASM_LLM_URL", "http://192.168.31.32:8765/v1")).rstrip("/")
         t_llm = time.perf_counter()
-        payload = json.dumps(
+        messages = [
             {
-                "model": "bhaasm",
-                "messages": [
+                "role": "system",
+                "content": (
+                    "You are Orvima, a concise, warm conversational voice assistant. "
+                    "Reply naturally in 1 to 2 short spoken sentences without markdown or bullet points."
+                ),
+            },
+            {"role": "user", "content": transcript},
+        ]
+
+        # Prefer local GPU Ollama (bhaasm:v2.1, ~0.3s) for real-time voice turns;
+        # fall back to Pi / remote Bhaasm URL only if local Ollama is unavailable.
+        local_ollama = os.getenv("BHAASM_VOICE_LLM_URL", "http://127.0.0.1:11434/v1").rstrip("/")
+        local_model = os.getenv("BHAASM_VOICE_LLM_MODEL", "bhaasm:v2.1")
+        fallback_base = (bhaasm_url or os.getenv("BHAASM_LLM_URL", "http://192.168.31.32:8765/v1")).rstrip("/")
+        candidates = [(local_ollama, local_model, 12)]
+        if fallback_base != local_ollama:
+            candidates.append((fallback_base, "bhaasm", 45))
+
+        reply_text = ""
+        last_exc: Exception | None = None
+        for base_url, model_name, timeout_s in candidates:
+            try:
+                payload = json.dumps(
                     {
-                        "role": "system",
-                        "content": (
-                            "You are Orvima, a concise, warm conversational voice assistant. "
-                            "Reply naturally in 1 to 3 short spoken sentences without markdown or bullet points."
-                        ),
-                    },
-                    {"role": "user", "content": transcript},
-                ],
-                "temperature": 0.7,
-                "max_tokens": 180,
-            }
-        ).encode("utf-8")
-        req_obj = urllib.request.Request(
-            f"{llm_base}/chat/completions",
-            data=payload,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req_obj, timeout=45) as resp:
-            llm_data = json.loads(resp.read().decode("utf-8"))
-        reply_text = (
-            llm_data.get("choices", [{}])[0]
-            .get("message", {})
-            .get("content", "")
-            .strip()
-        )
+                        "model": model_name,
+                        "messages": messages,
+                        "temperature": 0.7,
+                        "max_tokens": 120,
+                    }
+                ).encode("utf-8")
+                req_obj = urllib.request.Request(
+                    f"{base_url}/chat/completions",
+                    data=payload,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_obj, timeout=timeout_s) as resp:
+                    llm_data = json.loads(resp.read().decode("utf-8"))
+                reply_text = (
+                    llm_data.get("choices", [{}])[0]
+                    .get("message", {})
+                    .get("content", "")
+                    .strip()
+                )
+                if reply_text:
+                    break
+            except Exception as exc:
+                last_exc = exc
+        if not reply_text and last_exc is not None:
+            raise HTTPException(status_code=502, detail=f"voice LLM failed: {last_exc}") from last_exc
         llm_ms = (time.perf_counter() - t_llm) * 1000.0
 
         t_tts = time.perf_counter()

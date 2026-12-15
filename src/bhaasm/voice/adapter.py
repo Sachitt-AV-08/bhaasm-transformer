@@ -203,6 +203,7 @@ class ChatterboxBackendAdapter(TtsBackendAdapter):
         self._profile: VoiceProfile = get_voice_profile("orvima_core")
         self._language: str = "en"
         self._reference_wav = reference_wav or (Path.home() / ".bhaasm" / "voices" / "orvima_ref.wav")
+        self._prepared_ref: str | None = None
 
     def load_model(self) -> None:
         if self._model is None:
@@ -244,6 +245,11 @@ class ChatterboxBackendAdapter(TtsBackendAdapter):
                 ve.embeds_from_wavs = _embeds_f32
                 ve._float32_patched = True
 
+            if self._reference_wav and self._reference_wav.exists():
+                ref_str = str(self._reference_wav)
+                self._model.prepare_conditionals(ref_str)
+                self._prepared_ref = ref_str
+
     def unload_model(self) -> None:
         self._model = None
         try:
@@ -282,9 +288,13 @@ class ChatterboxBackendAdapter(TtsBackendAdapter):
     ) -> tuple[np.ndarray, int]:
         self.load_model()
         ref = str(self._reference_wav) if self._reference_wav and self._reference_wav.exists() else None
+        prompt_path = None
+        if ref and ref != self._prepared_ref:
+            prompt_path = ref
+            self._prepared_ref = ref
         wav_t = self._model.generate(
             text,
-            audio_prompt_path=ref,
+            audio_prompt_path=prompt_path,
             temperature=0.82,
             top_p=0.95,
             repetition_penalty=1.15,
