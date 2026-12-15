@@ -251,6 +251,7 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
         artifact_url: str | None = None
         artifact_html_url: str | None = None
         artifact_title: str | None = None
+        artifact_html_content: str | None = None
         last_exc: Exception | None = None
 
         if wants_doc:
@@ -258,8 +259,9 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
                 doc_prompt = (
                     f"Based on the conversation:\n{recent_user_text}\n\n"
                     "Generate a complete, clean, self-contained HTML5 document (white background, crisp dark typography, "
-                    "well-structured sections, and an inline SVG flow diagram with labeled boxes and arrows) "
-                    "explaining the requested topic clearly. Output ONLY valid HTML starting with <!DOCTYPE html>."
+                    "@page { size: A4; margin: 16mm; }, well-structured sections, and a wide inline SVG flow diagram "
+                    "using viewBox='0 0 760 220' and width='100%' with 4-5 cleanly spaced labeled boxes and arrows). "
+                    "Output ONLY complete valid HTML starting with <!DOCTYPE html> and ending with </html>."
                 )
                 payload = json.dumps(
                     {
@@ -267,7 +269,7 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
                         "think": False,
                         "keep_alive": "30m",
                         "stream": False,
-                        "options": {"num_ctx": 4096, "num_predict": 1100, "temperature": 0.4},
+                        "options": {"num_ctx": 4096, "num_predict": 1800, "temperature": 0.4},
                         "messages": [{"role": "user", "content": doc_prompt}],
                     }
                 ).encode("utf-8")
@@ -294,6 +296,7 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
                     html_path = dispatcher.out_dir / html_name
                     pdf_path = dispatcher.out_dir / pdf_name
                     html_path.write_text(html_raw, encoding="utf-8")
+                    artifact_html_content = html_raw
                     artifact_html_url = f"/artifacts/{html_name}"
                     artifact_title = "Orvima Flow Diagram & Guide"
 
@@ -391,6 +394,7 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
             "audio_url": f"/artifacts/{out_name}",
             "artifact_url": artifact_url,
             "artifact_html_url": artifact_html_url,
+            "artifact_html": artifact_html_content,
             "artifact_title": artifact_title,
             "stt_ms": round(stt_res.latency_ms, 1),
             "llm_ms": round(llm_ms, 1),
