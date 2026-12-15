@@ -3,6 +3,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import subprocess
 import threading
 import time
 import urllib.request
@@ -178,6 +180,7 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
         language: str = Form("en"),
         bhaasm_url: str = Form(""),
         speaker_profile: str = Form("orvima_core"),
+        history: str = Form("[]"),
     ) -> dict[str, Any]:
         data = await file.read()
         if not data:
@@ -197,16 +200,38 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
             }
 
         t_llm = time.perf_counter()
-        messages = [
+        parsed_history: list[dict[str, str]] = []
+        try:
+            raw_hist = json.loads(history or "[]")
+            if isinstance(raw_hist, list):
+                for item in raw_hist[-10:]:
+                    if isinstance(item, dict) and item.get("role") in {"user", "assistant"}:
+                        c = str(item.get("content") or "").strip()
+                        if c:
+                            parsed_history.append({"role": item["role"], "content": c[:600]})
+        except Exception:
+            parsed_history = []
+
+        messages: list[dict[str, str]] = [
             {
                 "role": "system",
                 "content": (
-                    "You are Orvima, a concise, warm conversational voice assistant. "
+                    "You are Orvima, a concise, warm, helpful conversational voice assistant. "
+                    "Remember everything in the conversation history. "
                     "Reply naturally in 1 to 2 short spoken sentences without markdown or bullet points."
                 ),
             },
+            *parsed_history,
             {"role": "user", "content": transcript},
         ]
+
+        recent_user_text = " ".join(
+            [m["content"] for m in parsed_history if m["role"] == "user"][-3:] + [transcript]
+        )
+        wants_doc = bool(
+            re.search(r"\b(pdf|flow\s*diagram|flowchart|diagram|cheat\s*sheet|study\s*guide|document)\b", recent_user_text, re.I)
+            and re.search(r"\b(prepare|create|make|generate|build|proceed|ready|give|export|do it|yes|please)\b", transcript, re.I)
+        )
 
         # Prefer local GPU Ollama native /api/chat (num_ctx=2048 so it stays 100% in VRAM, ~0.4s);
         # fall back to Pi / remote Bhaasm OpenAI-compatible URL only if local Ollama is unavailable.
@@ -215,29 +240,95 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
         fallback_base = (bhaasm_url or os.getenv("BHAASM_LLM_URL", "http://192.168.31.32:8765/v1")).rstrip("/")
 
         reply_text = ""
+        artifact_url: str | None = None
+        artifact_html_url: str | None = None
+        artifact_title: str | None = None
         last_exc: Exception | None = None
-        try:
-            payload = json.dumps(
-                {
-                    "model": voice_model,
-                    "think": False,
-                    "keep_alive": "30m",
-                    "stream": False,
-                    "options": {"num_ctx": 2048, "num_predict": 64, "temperature": 0.7},
-                    "messages": messages,
-                }
-            ).encode("utf-8")
-            req_obj = urllib.request.Request(
-                f"{ollama_base}/api/chat",
-                data=payload,
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req_obj, timeout=15) as resp:
-                llm_data = json.loads(resp.read().decode("utf-8"))
-            reply_text = (llm_data.get("message", {}).get("content", "") or "").strip()
-        except Exception as exc:
-            last_exc = exc
+
+        if wants_doc:
+            try:
+                doc_prompt = (
+                    f"Based on the conversation:\n{recent_user_text}\n\n"
+                    "Generate a complete, clean, self-contained HTML5 document (white background, crisp dark typography, "
+                    "well-structured sections, and an inline SVG flow diagram with labeled boxes and arrows) "
+                    "explaining the requested topic clearly. Output ONLY valid HTML starting with <!DOCTYPE html>."
+                )
+                payload = json.dumps(
+                    {
+                        "model": voice_model,
+                        "think": False,
+                        "keep_alive": "30m",
+                        "stream": False,
+                        "options": {"num_ctx": 4096, "num_predict": 1100, "temperature": 0.4},
+                        "messages": [{"role": "user", "content": doc_prompt}],
+                    }
+                ).encode("utf-8")
+                req_obj = urllib.request.Request(
+                    f"{ollama_base}/api/chat",
+                    data=payload,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_obj, timeout=35) as resp:
+                    doc_data = json.loads(resp.read().decode("utf-8"))
+                html_raw = (doc_data.get("message", {}).get("content", "") or "").strip()
+                html_raw = re.sub(r"^```(?:html)?\s*|\s*```$", "", html_raw, flags=re.I).strip()
+                if "<html" in html_raw.lower() or "<!doctype" in html_raw.lower():
+                    ts_id = int(time.time() * 1000)
+                    html_name = f"orvima_doc_{ts_id}.html"
+                    pdf_name = f"orvima_doc_{ts_id}.pdf"
+                    html_path = dispatcher.out_dir / html_name
+                    pdf_path = dispatcher.out_dir / pdf_name
+                    html_path.write_text(html_raw, encoding="utf-8")
+                    artifact_html_url = f"/artifacts/{html_name}"
+                    artifact_title = "Orvima Flow Diagram & Guide"
+
+                    edge_exe = Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
+                    if edge_exe.exists():
+                        subprocess.run(
+                            [
+                                str(edge_exe),
+                                "--headless",
+                                "--disable-gpu",
+                                "--no-pdf-header-footer",
+                                f"--print-to-pdf={pdf_path}",
+                                html_path.resolve().as_uri(),
+                            ],
+                            check=False,
+                            timeout=20,
+                        )
+                    if pdf_path.exists() and pdf_path.stat().st_size > 0:
+                        artifact_url = f"/artifacts/{pdf_name}"
+                        reply_text = "Done! I've created your PDF with the flow diagram. You can view and download it right here."
+                    else:
+                        artifact_url = artifact_html_url
+                        reply_text = "Done! I've generated your interactive flow diagram guide and opened it on the stage."
+            except Exception as exc:
+                last_exc = exc
+
+        if not reply_text:
+            try:
+                payload = json.dumps(
+                    {
+                        "model": voice_model,
+                        "think": False,
+                        "keep_alive": "30m",
+                        "stream": False,
+                        "options": {"num_ctx": 2048, "num_predict": 72, "temperature": 0.7},
+                        "messages": messages,
+                    }
+                ).encode("utf-8")
+                req_obj = urllib.request.Request(
+                    f"{ollama_base}/api/chat",
+                    data=payload,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_obj, timeout=15) as resp:
+                    llm_data = json.loads(resp.read().decode("utf-8"))
+                reply_text = (llm_data.get("message", {}).get("content", "") or "").strip()
+            except Exception as exc:
+                last_exc = exc
 
         if not reply_text:
             try:
@@ -284,6 +375,9 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
             "transcript": transcript,
             "reply": reply_text,
             "audio_url": f"/artifacts/{out_name}",
+            "artifact_url": artifact_url,
+            "artifact_html_url": artifact_html_url,
+            "artifact_title": artifact_title,
             "stt_ms": round(stt_res.latency_ms, 1),
             "llm_ms": round(llm_ms, 1),
             "tts_ms": round(tts_ms, 1),
