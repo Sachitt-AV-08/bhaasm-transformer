@@ -11,15 +11,14 @@ from typing import Any
 def parse_doc_json(raw: str, fallback_topic: str = "Topic Overview") -> dict[str, Any]:
     """Parse LLM JSON output safely, with a clean fallback if malformed."""
     cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", (raw or "").strip(), flags=re.I).strip()
-    m = re.search(r"\{[\s\S]*\}", cleaned)
-    if m:
-        cleaned = m.group(0)
-    try:
-        data = json.loads(cleaned)
-        if isinstance(data, dict) and data.get("title"):
-            return data
-    except Exception:
-        pass
+    idx = cleaned.find("{")
+    if idx != -1:
+        try:
+            data, _ = json.JSONDecoder().raw_decode(cleaned, idx)
+            if isinstance(data, dict) and data.get("title"):
+                return data
+        except Exception:
+            pass
     return {
         "title": fallback_topic.strip() or "Study Guide",
         "subtitle": "Structured visual flow & key concepts",
@@ -44,7 +43,12 @@ def parse_doc_json(raw: str, fallback_topic: str = "Topic Overview") -> dict[str
 
 
 def _wrap_text(text: str, max_chars: int = 18, max_lines: int = 3) -> list[str]:
-    words = (text or "").split()
+    words: list[str] = []
+    for raw_w in (text or "").split():
+        while len(raw_w) > max_chars:
+            words.append(raw_w[: max_chars - 1] + "-")
+            raw_w = raw_w[max_chars - 1 :]
+        words.append(raw_w)
     lines: list[str] = []
     cur = ""
     for w in words:
@@ -68,7 +72,9 @@ def build_study_doc_html(spec: dict[str, Any]) -> str:
     summary = html.escape(str(spec.get("summary") or ""))
     takeaway = html.escape(str(spec.get("takeaway") or ""))
 
-    raw_steps = spec.get("flow_steps") or []
+    raw_steps = spec.get("flow_steps")
+    if not isinstance(raw_steps, list):
+        raw_steps = []
     steps: list[dict[str, str]] = []
     for i, st in enumerate(raw_steps[:5], start=1):
         if isinstance(st, dict):
@@ -147,11 +153,18 @@ def build_study_doc_html(spec: dict[str, Any]) -> str:
     svg_html = "\n".join(svg_parts)
 
     sections_html_parts: list[str] = []
-    for sec in (spec.get("sections") or [])[:5]:
+    raw_sections = spec.get("sections")
+    if not isinstance(raw_sections, list):
+        raw_sections = []
+    for sec in raw_sections[:5]:
         if not isinstance(sec, dict):
             continue
         heading = html.escape(str(sec.get("heading") or "Details"))
-        bullets = sec.get("bullets") or []
+        bullets = sec.get("bullets")
+        if isinstance(bullets, str):
+            bullets = [bullets]
+        elif not isinstance(bullets, list):
+            bullets = []
         li_html = "".join(f"<li>{html.escape(str(b))}</li>" for b in bullets[:6] if str(b).strip())
         sections_html_parts.append(
             f'<div class="card"><h3>{heading}</h3><ul>{li_html}</ul></div>'

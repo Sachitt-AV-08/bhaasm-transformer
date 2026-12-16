@@ -6,6 +6,7 @@ import threading
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from dataclasses import dataclass
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -75,16 +76,23 @@ class KokoroBackendAdapter(TtsBackendAdapter):
         self._voice_cache: dict[str, Any] = {}
         self._profile: VoiceProfile = get_voice_profile("orvima_core")
         self._language: str = "en"
+        self._loaded_lang_code: str | None = None
         self._device: str = "cpu"
+        self._lock = threading.Lock()
 
     def load_model(self) -> None:
-        if self._pipeline is None:
+        lang_code = "b" if self._language.startswith("en-GB") else "a"
+        if self._pipeline is not None and self._loaded_lang_code == lang_code:
+            return
+        with self._lock:
+            if self._pipeline is not None and self._loaded_lang_code == lang_code:
+                return
             import torch
             from kokoro import KPipeline
 
             self._device = "cuda" if torch.cuda.is_available() else "cpu"
-            lang_code = "b" if self._language.startswith("en-GB") else "a"
             self._pipeline = KPipeline(lang_code=lang_code, repo_id="hexgrad/Kokoro-82M", device=self._device)
+            self._loaded_lang_code = lang_code
 
     def unload_model(self) -> None:
         self._pipeline = None
@@ -125,9 +133,15 @@ class KokoroBackendAdapter(TtsBackendAdapter):
 
         pt_path = self.cache_dir / f"{pid}.pt"
         if pt_path.exists():
-            tensor = torch.load(pt_path, map_location="cpu", weights_only=True)
-            self._voice_cache[pid] = tensor
-            return tensor
+            try:
+                tensor = torch.load(pt_path, map_location="cpu", weights_only=True)
+                self._voice_cache[pid] = tensor
+                return tensor
+            except Exception:
+                pt_path.unlink(missing_ok=True)
+
+        if not self._profile.components:
+            raise ValueError(f"VoiceProfile {pid!r} has no components")
 
         self.load_model()
         blended = None
@@ -137,8 +151,11 @@ class KokoroBackendAdapter(TtsBackendAdapter):
             scaled = v_tensor * (weight / total_w)
             blended = scaled if blended is None else (blended + scaled)
 
-        assert blended is not None
-        torch.save(blended, pt_path)
+        if blended is None:
+            raise ValueError(f"Failed to blend voice components for {pid!r}")
+        tmp_pt = self.cache_dir / f".{pid}.{os.getpid()}.pt.tmp"
+        torch.save(blended, tmp_pt)
+        os.replace(tmp_pt, pt_path)
         self._voice_cache[pid] = blended
         return blended
 
@@ -205,11 +222,22 @@ class ChatterboxBackendAdapter(TtsBackendAdapter):
         self._language: str = "en"
         self._reference_wav = reference_wav or (Path.home() / ".bhaasm" / "voices" / "orvima_ref.wav")
         self._prepared_ref: str | None = None
+        self._lock = threading.Lock()
 
     def load_model(self) -> None:
-        if self._model is None:
+        if self._model is not None:
+            return
+        with self._lock:
+            if self._model is not None:
+                return
+            import numpy as np
             import torch
             from chatterbox.tts_turbo import ChatterboxTurboTTS
+
+            def _to_f32_numpy(x: Any) -> np.ndarray:
+                if torch.is_tensor(x):
+                    return x.detach().cpu().numpy().astype(np.float32)
+                return np.asarray(x, dtype=np.float32)
 
             self._device = "cuda" if torch.cuda.is_available() else "cpu"
             self._model = ChatterboxTurboTTS.from_pretrained(device=self._device)
@@ -224,13 +252,11 @@ class ChatterboxBackendAdapter(TtsBackendAdapter):
                 tok.log_mel_spectrogram = _log_mel_f32
                 tok._float32_patched = True
 
-            import numpy as np
-
             if hasattr(self._model, "norm_loudness") and not getattr(self._model, "_norm_f32_patched", False):
                 orig_norm = self._model.norm_loudness
 
                 def _norm_f32(wav: Any, sr: int, *args: Any, **kwargs: Any) -> Any:
-                    return np.asarray(orig_norm(wav, sr, *args, **kwargs), dtype=np.float32)
+                    return _to_f32_numpy(orig_norm(wav, sr, *args, **kwargs))
 
                 self._model.norm_loudness = _norm_f32
                 self._model._norm_f32_patched = True
@@ -240,7 +266,7 @@ class ChatterboxBackendAdapter(TtsBackendAdapter):
                 orig_embeds = ve.embeds_from_wavs
 
                 def _embeds_f32(wavs: Any, *args: Any, **kwargs: Any) -> Any:
-                    wavs_f32 = [np.asarray(w, dtype=np.float32) for w in wavs]
+                    wavs_f32 = [_to_f32_numpy(w) for w in wavs]
                     return orig_embeds(wavs_f32, *args, **kwargs)
 
                 ve.embeds_from_wavs = _embeds_f32
@@ -253,6 +279,7 @@ class ChatterboxBackendAdapter(TtsBackendAdapter):
 
     def unload_model(self) -> None:
         self._model = None
+        self._prepared_ref = None
         try:
             import torch
 
@@ -290,12 +317,14 @@ class ChatterboxBackendAdapter(TtsBackendAdapter):
         self.load_model()
         # Strip Kokoro Misaki IPA syntax [word](/ipa/) so Chatterbox never reads slashes/IPA literally
         clean_text = re.sub(r"\[([^\]]+)\]\(/([^/]+)/\)", r"\1", text)
-        clean_text = re.sub(r"\bbhaasm\b", "bhusm", clean_text, flags=re.IGNORECASE)
+        clean_text = re.sub(r"\bbhaasm\b", "bhusm", clean_text, flags=re.IGNORECASE).strip()
+        if not clean_text:
+            return np.zeros(0, dtype=np.float32), int(getattr(self._model, "sr", self.SAMPLE_RATE))
+
         ref = str(self._reference_wav) if self._reference_wav and self._reference_wav.exists() else None
-        prompt_path = None
-        if ref and ref != self._prepared_ref:
-            prompt_path = ref
-            self._prepared_ref = ref
+        if ref is None and self._prepared_ref is None:
+            raise FileNotFoundError(f"Chatterbox reference WAV not found: {self._reference_wav}")
+        prompt_path = ref if (ref and ref != self._prepared_ref) else None
         wav_t = self._model.generate(
             clean_text,
             audio_prompt_path=prompt_path,
@@ -303,7 +332,9 @@ class ChatterboxBackendAdapter(TtsBackendAdapter):
             top_p=0.92,
             repetition_penalty=1.15,
         )
-        arr = wav_t.squeeze().detach().cpu().numpy().astype(np.float32)
+        if prompt_path is not None:
+            self._prepared_ref = prompt_path
+        arr = wav_t.detach().cpu().numpy().reshape(-1).astype(np.float32)
         sr = int(getattr(self._model, "sr", self.SAMPLE_RATE))
         return arr, sr
 

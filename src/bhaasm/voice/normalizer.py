@@ -104,8 +104,12 @@ class TextNormalizer:
         s = re.sub(r"```[\s\S]*?```", " code snippet ", s)
         s = re.sub(r"`([^`]+)`", r"\1", s)
 
-        # URLs & emails
-        s = re.sub(r"https?://([^\s/]+)[^\s]*", lambda m: f" {m.group(1).replace('.', ' dot ')} ", s)
+        # URLs & emails (strip trailing sentence punctuation before dot-expansion)
+        s = re.sub(
+            r"https?://([^\s/]+)[^\s]*",
+            lambda m: f" {m.group(1).rstrip('.,!?;:)]').replace('.', ' dot ')} ",
+            s,
+        )
         s = re.sub(r"([\w.-]+)@([\w.-]+)", lambda m: f"{m.group(1)} at {m.group(2).replace('.', ' dot ')}", s)
         s = s.replace("127.0.0.1", "localhost")
 
@@ -147,11 +151,11 @@ class TextNormalizer:
             spoken = merged_dict[token]
             pattern = re.compile(rf"(?<![\w-]){re.escape(token)}(?![\w-])")
             if pattern.search(s):
-                s = pattern.sub(spoken, s)
+                s = pattern.sub(lambda _m, rep=spoken: rep, s)
                 applied.append(PronunciationOverride(token=token, spoken=spoken))
 
         if strip_emoji:
-            s = re.sub(r"[\U00010000-\U0010ffff]", "", s)
+            s = re.sub(r"[\U00010000-\U0010ffff\u2600-\u27bf\ufe0f]", "", s)
 
         s = re.sub(r"[*_#>|]", " ", s)
         s = re.sub(r"\s+", " ", s).strip()

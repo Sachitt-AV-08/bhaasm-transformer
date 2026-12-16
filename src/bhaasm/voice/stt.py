@@ -123,12 +123,13 @@ class WhisperSttEngine:
         t0 = time.perf_counter()
         model = self.load_model()
         prompt = self.initial_prompt if initial_prompt is None else initial_prompt
+        norm_lang = None if not language or language.strip().lower() == "auto" else language.strip()
         arg: str | np.ndarray = str(audio) if isinstance(audio, Path) else audio
 
         try:
             segments_iter, info = model.transcribe(
                 arg,
-                language=language or None,
+                language=norm_lang,
                 beam_size=beam_size,
                 vad_filter=vad_filter,
                 initial_prompt=prompt or None,
@@ -148,16 +149,30 @@ class WhisperSttEngine:
                     )
         except Exception as exc:
             # Runtime CUDA/cuDNN failure during first inference -> fall back once to CPU int8
-            if self._active_device == "cuda":
-                from faster_whisper import WhisperModel
+            fell_back = False
+            with self._lock:
+                if self._active_device == "cuda":
+                    import gc
 
-                with self._lock:
+                    from faster_whisper import WhisperModel
+
+                    self._model = None
+                    gc.collect()
+                    try:
+                        import torch
+
+                        if torch.cuda.is_available():
+                            torch.cuda.empty_cache()
+                    except Exception:
+                        pass
                     self._model = WhisperModel(self.model_size, device="cpu", compute_type="int8")
                     self._active_device = "cpu"
                     self._active_compute = "int8"
+                    fell_back = True
+            if fell_back:
                 return self.transcribe_audio(
                     audio,
-                    language=language,
+                    language=norm_lang,
                     beam_size=beam_size,
                     vad_filter=vad_filter,
                     initial_prompt=initial_prompt,
@@ -191,16 +206,21 @@ class WhisperSttEngine:
 
         suffix = Path(filename).suffix.lower() or ".webm"
         if suffix in {".pcm", ".raw", ".pcm16"}:
-            arr = np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768.0
+            aligned = len(data) - (len(data) % 2)
+            if aligned <= 0:
+                return SttResult(text="", language=language or "en", device=self._active_device, model_size=self.model_size)
+            arr = np.frombuffer(data[:aligned], dtype="<i2").astype(np.float32) / 32768.0
             return self.transcribe_audio(arr, language=language, beam_size=beam_size, vad_filter=vad_filter)
 
-        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-            tmp.write(data)
-            tmp_path = Path(tmp.name)
+        tmp_path: Path | None = None
         try:
+            with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+                tmp_path = Path(tmp.name)
+                tmp.write(data)
             return self.transcribe_audio(tmp_path, language=language, beam_size=beam_size, vad_filter=vad_filter)
         finally:
-            try:
-                tmp_path.unlink(missing_ok=True)
-            except Exception:
-                pass
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except Exception:
+                    pass

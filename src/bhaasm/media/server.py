@@ -4,10 +4,13 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +44,7 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
     dispatcher = MediaDispatcher(out_dir=out_dir)
     goat_tts = GoatTtsEngine()
     stt_engine = WhisperSttEngine()
+    tts_lock = threading.Lock()
 
     @app.on_event("startup")
     def _prewarm_voice_engines() -> None:
@@ -165,11 +169,11 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
 
     @app.post("/voice/transcribe")
     @app.post("/v1/audio/transcriptions")
-    async def voice_transcribe(
+    def voice_transcribe(
         file: UploadFile = File(...),
         language: str = Form("en"),
     ) -> dict[str, Any]:
-        data = await file.read()
+        data = file.file.read()
         if not data:
             raise HTTPException(status_code=400, detail="empty audio upload")
         res = stt_engine.transcribe_bytes(data, filename=file.filename or "audio.webm", language=language)
@@ -181,12 +185,10 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
         speaker_profile: str = Form("orvima_core"),
     ) -> dict[str, Any]:
         t_tts = time.perf_counter()
-        out_name = f"voice_turn_{int(time.time() * 1000)}.mp3"
+        out_name = f"voice_turn_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}.mp3"
         out_path = dispatcher.out_dir / out_name
-        goat_tts.adapter.set_voice(speaker_profile)
-        norm_text = goat_tts.normalizer.normalize(text.strip() or "Done.").normalized
-        pcm, sr = goat_tts.adapter.generate(norm_text)
-        finish_audio_to_mp3(pcm, sr, out_path)
+        with tts_lock:
+            goat_tts.synthesize_to_file(text.strip() or "Done.", out_path, speaker_profile=speaker_profile)
         tts_ms = (time.perf_counter() - t_tts) * 1000.0
         return {
             "ok": True,
@@ -195,14 +197,14 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
         }
 
     @app.post("/voice/converse")
-    async def voice_converse(
+    def voice_converse(
         file: UploadFile = File(...),
         language: str = Form("en"),
         bhaasm_url: str = Form(""),
         speaker_profile: str = Form("orvima_core"),
         history: str = Form("[]"),
     ) -> dict[str, Any]:
-        data = await file.read()
+        data = file.file.read()
         if not data:
             raise HTTPException(status_code=400, detail="empty audio upload")
 
@@ -245,21 +247,32 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
             {"role": "user", "content": transcript},
         ]
 
-        recent_user_text = " ".join(
-            [m["content"] for m in parsed_history if m["role"] == "user"][-4:] + [transcript]
-        )
-        wants_doc = bool(
+        has_doc_noun = bool(
             re.search(
-                r"\b(pdf|flow\s*diagram|flowchart|diagram|cheat\s*sheet|study\s*guide|study\s*material|notes|document|slides|report)\b",
-                recent_user_text,
-                re.I,
-            )
-            and re.search(
-                r"\b(prepare|create|make|generate|build|proceed|ready|give|export|write|draw|do it|yes|please|can you)\b",
+                r"\b(pdf|flow\s*diagram|flowchart|diagram|cheat\s*sheet|study\s*guide|study\s*material)\b",
                 transcript,
                 re.I,
             )
         )
+        has_doc_verb = bool(
+            re.search(
+                r"\b(prepare|create|make|generate|build|export|draw|summarize|turn\s+this\s+into|need|send)\b",
+                transcript,
+                re.I,
+            )
+        )
+        short_confirm = bool(
+            len(transcript.split()) <= 6
+            and re.search(r"\b(yes|yeah|yep|proceed|do\s+it|go\s+ahead|ready|please)\b", transcript, re.I)
+            and parsed_history
+            and re.search(
+                r"\b(pdf|flow\s*diagram|flowchart|diagram|study\s*guide|study\s*material)\b",
+                " ".join(m["content"] for m in parsed_history[-2:]),
+                re.I,
+            )
+        )
+        negated_doc = bool(re.search(r"\b(don't|do\s+not|no\s+pdf|stop|cancel)\b", transcript, re.I))
+        wants_doc = (not negated_doc) and ((has_doc_noun and has_doc_verb) or short_confirm)
 
         # Prefer local GPU Ollama native /api/chat (num_ctx=2048 so it stays 100% in VRAM, ~0.4s);
         # fall back to Pi / remote Bhaasm OpenAI-compatible URL only if local Ollama is unavailable.
@@ -296,7 +309,7 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
                         "think": False,
                         "keep_alive": "30m",
                         "stream": False,
-                        "options": {"num_ctx": 4096, "num_predict": 700, "temperature": 0.35},
+                        "options": {"num_ctx": 2048, "num_predict": 700, "temperature": 0.35},
                         "messages": [{"role": "user", "content": doc_prompt}],
                     }
                 ).encode("utf-8")
@@ -312,7 +325,7 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
                 spec = parse_doc_json(raw_json, fallback_topic=topic_hint[:80])
                 html_raw = build_study_doc_html(spec)
 
-                ts_id = int(time.time() * 1000)
+                ts_id = f"{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
                 html_name = f"orvima_doc_{ts_id}.html"
                 pdf_name = f"orvima_doc_{ts_id}.pdf"
                 html_path = dispatcher.out_dir / html_name
@@ -322,20 +335,27 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
                 artifact_html_url = f"/artifacts/{html_name}"
                 artifact_title = str(spec.get("title") or "Orvima Flow Diagram & Guide")[:64]
 
-                edge_exe = Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
-                if edge_exe.exists():
-                    subprocess.run(
-                        [
-                            str(edge_exe),
-                            "--headless",
-                            "--disable-gpu",
-                            "--no-pdf-header-footer",
-                            f"--print-to-pdf={pdf_path}",
-                            html_path.resolve().as_uri(),
-                        ],
-                        check=False,
-                        timeout=20,
-                    )
+                edge_candidates = [
+                    shutil.which("msedge"),
+                    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+                ]
+                edge_exe = next((Path(p) for p in edge_candidates if p and Path(p).exists()), None)
+                if edge_exe is not None:
+                    with tempfile.TemporaryDirectory() as edge_profile:
+                        subprocess.run(
+                            [
+                                str(edge_exe),
+                                "--headless",
+                                "--disable-gpu",
+                                f"--user-data-dir={edge_profile}",
+                                "--no-pdf-header-footer",
+                                f"--print-to-pdf={pdf_path}",
+                                html_path.resolve().as_uri(),
+                            ],
+                            check=False,
+                            timeout=20,
+                        )
                 if pdf_path.exists() and pdf_path.stat().st_size > 0:
                     artifact_url = f"/artifacts/{pdf_name}"
                     reply_text = "Done! I've created your PDF with the flow diagram. You can view and download it right here."
@@ -401,12 +421,10 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
         llm_ms = (time.perf_counter() - t_llm) * 1000.0
 
         t_tts = time.perf_counter()
-        out_name = f"voice_turn_{int(time.time() * 1000)}.mp3"
+        out_name = f"voice_turn_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}.mp3"
         out_path = dispatcher.out_dir / out_name
-        goat_tts.adapter.set_voice(speaker_profile)
-        norm_reply = goat_tts.normalizer.normalize(reply_text or "I didn't catch that.").normalized
-        pcm, sr = goat_tts.adapter.generate(norm_reply)
-        finish_audio_to_mp3(pcm, sr, out_path)
+        with tts_lock:
+            goat_tts.synthesize_to_file(reply_text or "I didn't catch that.", out_path, speaker_profile=speaker_profile)
         tts_ms = (time.perf_counter() - t_tts) * 1000.0
 
         return {
