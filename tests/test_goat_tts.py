@@ -161,6 +161,53 @@ class TestGoatTts(unittest.TestCase):
         res = norm.normalize("Hey, this is Orvima!")
         self.assertIn("Orrvimah", res.normalized)
 
+    def test_normalizer_url_email_emoji_and_backslash(self) -> None:
+        norm = TextNormalizer()
+        res = norm.normalize("Visit https://orvima.in/chat. Email hi@orvima.in ✨\\test")
+        self.assertIn("orrvimah dot in", res.normalized)
+        self.assertIn("hi at orrvimah dot in", res.normalized)
+        self.assertNotIn("✨", res.normalized)
+        self.assertNotIn("\\", res.normalized)
+
+    def test_doc_builder_json_and_html_safety(self) -> None:
+        from bhaasm.voice.doc_builder import build_study_doc_html, parse_doc_json
+
+        raw = '```json\n{"title":"RAG <Flow>","flow_steps":[{"label":"Step1","detail":"Superlongunbrokenword123456"}],"sections":[{"heading":"S1","bullets":"single"}]}\n``` extra {ignored}'
+        spec = parse_doc_json(raw)
+        self.assertEqual(spec["title"], "RAG <Flow>")
+        html_out = build_study_doc_html(spec)
+        self.assertIn("RAG &lt;Flow&gt;", html_out)
+        self.assertIn("<li>single</li>", html_out)
+
+        fb = parse_doc_json("not json at all", fallback_topic="Fallback Topic")
+        self.assertEqual(fb["title"], "Fallback Topic")
+
+    def test_stt_odd_pcm16_and_auto_language(self) -> None:
+        from types import SimpleNamespace
+        from bhaasm.voice.stt import WhisperSttEngine
+
+        seen_langs = []
+        stt = WhisperSttEngine(model_size="base.en", device="cpu", compute_type="int8")
+        stt._model = SimpleNamespace(
+            transcribe=lambda arr, **kw: (
+                seen_langs.append(kw.get("language")) or [],
+                SimpleNamespace(language="en", language_probability=1.0, duration=0.0),
+            )
+        )
+        stt._active_device = "cpu"
+        # 1-byte PCM16 returns empty without crashing
+        self.assertEqual(stt.transcribe_bytes(b"\x01", filename="mic.pcm16").text, "")
+        # 5-byte odd PCM16 trims trailing byte and normalizes language='auto' -> None
+        stt.transcribe_bytes(b"\x00\x00\x00\x00\xff", filename="mic.pcm16", language="auto")
+        self.assertEqual(seen_langs[-1], None)
+
+    def test_chatterbox_empty_text_returns_empty_pcm(self) -> None:
+        adapter = ChatterboxBackendAdapter()
+        adapter._model = object()
+        pcm, sr = adapter.generate("   ")
+        self.assertEqual(len(pcm), 0)
+        self.assertEqual(sr, 24000)
+
 
 if __name__ == "__main__":
     unittest.main()

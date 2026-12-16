@@ -150,16 +150,25 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
 
     @app.post("/voice/stream")
     def voice_stream(req: MediaGenerateRequest):
-        rep, chunks = goat_tts.synthesize_stream(req.prompt)
+        sr = int(goat_tts.adapter.get_capabilities().get("sample_rate", 24000))
+        tts_lock.acquire()
+        try:
+            rep, chunks = goat_tts.synthesize_stream(req.prompt)
+        except Exception:
+            tts_lock.release()
+            raise
 
         def _pcm_stream():
-            for ch in chunks:
-                pcm16 = (ch.samples.clip(-1.0, 1.0) * 32767.0).astype("<i2")
-                yield pcm16.tobytes()
+            try:
+                for ch in chunks:
+                    pcm16 = (ch.samples.clip(-1.0, 1.0) * 32767.0).astype("<i2")
+                    yield pcm16.tobytes()
+            finally:
+                tts_lock.release()
 
         return StreamingResponse(
             _pcm_stream(),
-            media_type="audio/L16;rate=24000;channels=1",
+            media_type=f"audio/L16;rate={sr};channels=1",
             headers={"X-Orvima-Utterance-Id": rep.plan.utterance_id},
         )
 
@@ -261,17 +270,24 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
                 re.I,
             )
         )
+        last_asst = next((m["content"] for m in reversed(parsed_history) if m["role"] == "assistant"), "")
         short_confirm = bool(
             len(transcript.split()) <= 6
             and re.search(r"\b(yes|yeah|yep|proceed|do\s+it|go\s+ahead|ready|please)\b", transcript, re.I)
-            and parsed_history
+            and last_asst
             and re.search(
                 r"\b(pdf|flow\s*diagram|flowchart|diagram|study\s*guide|study\s*material)\b",
-                " ".join(m["content"] for m in parsed_history[-2:]),
+                last_asst,
                 re.I,
             )
         )
-        negated_doc = bool(re.search(r"\b(don't|do\s+not|no\s+pdf|stop|cancel)\b", transcript, re.I))
+        negated_doc = bool(
+            re.search(
+                r"\b(don't|do\s+not|never|without|no)\s+(?:create|make|generate|build|need|want|a\s+)?(?:pdf|diagram|flowchart|study\s*guide|study\s*material)\b",
+                transcript,
+                re.I,
+            )
+        )
         wants_doc = (not negated_doc) and ((has_doc_noun and has_doc_verb) or short_confirm)
 
         # Prefer local GPU Ollama native /api/chat (num_ctx=2048 so it stays 100% in VRAM, ~0.4s);
@@ -286,6 +302,7 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
         artifact_title: str | None = None
         artifact_html_content: str | None = None
         last_exc: Exception | None = None
+        ollama_failed = False
 
         if wants_doc:
             try:
@@ -364,8 +381,9 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
                     reply_text = "Done! I've generated your interactive flow diagram guide and opened it on the stage."
             except Exception as exc:
                 last_exc = exc
+                ollama_failed = True
 
-        if not reply_text:
+        if not reply_text and not ollama_failed:
             try:
                 payload = json.dumps(
                     {
@@ -388,8 +406,9 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
                 reply_text = (llm_data.get("message", {}).get("content", "") or "").strip()
             except Exception as exc:
                 last_exc = exc
+                ollama_failed = True
 
-        if not reply_text:
+        if not reply_text and not ollama_failed:
             try:
                 payload = json.dumps(
                     {

@@ -120,6 +120,13 @@ class KokoroBackendAdapter(TtsBackendAdapter):
 
     def set_voice(self, profile_id: str) -> None:
         self._profile = get_voice_profile(profile_id)
+        voices_dir = Path.home() / ".bhaasm" / "voices"
+        candidate = voices_dir / f"{self._profile.profile_id}_ref.wav"
+        default_ref = voices_dir / "orvima_ref.wav"
+        if candidate.exists():
+            self._reference_wav = candidate
+        elif default_ref.exists():
+            self._reference_wav = default_ref
 
     def set_language(self, language: str) -> None:
         self._language = language or "en"
@@ -303,6 +310,13 @@ class ChatterboxBackendAdapter(TtsBackendAdapter):
 
     def set_voice(self, profile_id: str) -> None:
         self._profile = get_voice_profile(profile_id)
+        voices_dir = Path.home() / ".bhaasm" / "voices"
+        candidate = voices_dir / f"{self._profile.profile_id}_ref.wav"
+        default_ref = voices_dir / "orvima_ref.wav"
+        if candidate.exists():
+            self._reference_wav = candidate
+        elif default_ref.exists():
+            self._reference_wav = default_ref
 
     def set_language(self, language: str) -> None:
         self._language = language or "en"
@@ -378,9 +392,11 @@ def select_best_adapter(prefer: str = "auto") -> TtsBackendAdapter:
         import importlib.util
         import torch
 
+        ref_wav = Path.home() / ".bhaasm" / "voices" / "orvima_ref.wav"
         if (
             torch.cuda.is_available()
             and importlib.util.find_spec("chatterbox") is not None
+            and ref_wav.exists()
         ):
             free_b, _total_b = torch.cuda.mem_get_info()
             if free_b >= 2_500_000_000:

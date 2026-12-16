@@ -157,6 +157,6 @@ class TextNormalizer:
         if strip_emoji:
             s = re.sub(r"[\U00010000-\U0010ffff\u2600-\u27bf\ufe0f]", "", s)
 
-        s = re.sub(r"[*_#>|]", " ", s)
+        s = re.sub(r"[*_#>|\\]", " ", s)
         s = re.sub(r"\s+", " ", s).strip()
         return NormalisationResult(original=text, normalized=s, overrides_applied=applied)
