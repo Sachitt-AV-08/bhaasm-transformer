@@ -479,6 +479,153 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
             "tts_ms": round(tts_ms, 1),
         }
 
+    @app.post("/voice/converse/stream")
+    def voice_converse_stream(
+        file: UploadFile = File(...),
+        language: str = Form("en"),
+        bhaasm_url: str = Form(""),
+        speaker_profile: str = Form("orvima_core"),
+        history: str = Form("[]"),
+    ):
+        data = file.file.read()
+        if not data:
+            raise HTTPException(status_code=400, detail="empty audio upload")
+
+        stt_res = stt_engine.transcribe_bytes(data, filename=file.filename or "audio.webm", language=language)
+        transcript = stt_res.text.strip()
+
+        def _ndjson():
+            if not transcript:
+                yield json.dumps(
+                    {
+                        "type": "text",
+                        "transcript": "",
+                        "reply": "",
+                        "stt_ms": round(stt_res.latency_ms, 1),
+                        "llm_ms": 0.0,
+                    }
+                ) + "\n"
+                yield json.dumps({"type": "done", "tts_ms": 0.0}) + "\n"
+                return
+
+            parsed_history: list[dict[str, str]] = []
+            try:
+                raw_hist = json.loads(history or "[]")
+                if isinstance(raw_hist, list):
+                    for item in raw_hist[-10:]:
+                        if isinstance(item, dict) and item.get("role") in {"user", "assistant"}:
+                            c = str(item.get("content") or "").strip()
+                            if c:
+                                parsed_history.append({"role": item["role"], "content": c[:600]})
+            except Exception:
+                parsed_history = []
+
+            messages: list[dict[str, str]] = [
+                {
+                    "role": "system",
+                    "content": (
+                        "You are Orvima, a concise, warm, capable conversational voice assistant that can generate PDFs, "
+                        "flow diagrams, and study materials directly. Remember everything in the conversation history. "
+                        "Reply naturally in 1 to 2 short spoken sentences without markdown or bullet points."
+                    ),
+                },
+                *parsed_history,
+                {"role": "user", "content": transcript},
+            ]
+
+            t_llm = time.perf_counter()
+            ollama_base = os.getenv("BHAASM_VOICE_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
+            voice_model = os.getenv("BHAASM_VOICE_LLM_MODEL", "qwen2.5:3b")
+            fallback_base = (bhaasm_url or os.getenv("BHAASM_LLM_URL", "http://192.168.31.32:8765/v1")).rstrip("/")
+
+            reply_text = ""
+            try:
+                payload = json.dumps(
+                    {
+                        "model": voice_model,
+                        "think": False,
+                        "keep_alive": "30m",
+                        "stream": False,
+                        "options": {"num_ctx": 2048, "num_predict": 72, "temperature": 0.7},
+                        "messages": messages,
+                    }
+                ).encode("utf-8")
+                req_obj = urllib.request.Request(
+                    f"{ollama_base}/api/chat",
+                    data=payload,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_obj, timeout=30) as resp:
+                    llm_data = json.loads(resp.read().decode("utf-8"))
+                reply_text = (llm_data.get("message", {}).get("content", "") or "").strip()
+            except Exception:
+                pass
+
+            if not reply_text:
+                try:
+                    payload = json.dumps(
+                        {"model": "bhaasm", "messages": messages, "temperature": 0.7, "max_tokens": 90}
+                    ).encode("utf-8")
+                    req_obj = urllib.request.Request(
+                        f"{fallback_base}/chat/completions",
+                        data=payload,
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req_obj, timeout=45) as resp:
+                        llm_data = json.loads(resp.read().decode("utf-8"))
+                    reply_text = (
+                        llm_data.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
+                    )
+                except Exception as exc:
+                    yield json.dumps({"type": "error", "detail": f"voice LLM failed: {exc}"}) + "\n"
+                    return
+
+            llm_ms = (time.perf_counter() - t_llm) * 1000.0
+            yield json.dumps(
+                {
+                    "type": "text",
+                    "transcript": transcript,
+                    "reply": reply_text,
+                    "stt_ms": round(stt_res.latency_ms, 1),
+                    "llm_ms": round(llm_ms, 1),
+                }
+            ) + "\n"
+
+            spoken = reply_text or "I didn't catch that."
+            sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", spoken) if s.strip()]
+            if not sentences:
+                sentences = [spoken]
+
+            total_tts_ms = 0.0
+            for idx, sent in enumerate(sentences):
+                t_s = time.perf_counter()
+                out_name = f"voice_turn_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}.mp3"
+                out_path = dispatcher.out_dir / out_name
+                with tts_lock:
+                    norm_s = goat_tts.normalizer.normalize(sent).normalized
+                    goat_tts.adapter.set_voice(speaker_profile)
+                    pcm, sr = goat_tts.adapter.generate(norm_s)
+                    if len(pcm) > 0:
+                        finish_audio_to_mp3(pcm, sr, out_path)
+                    else:
+                        goat_tts.synthesize_to_file(sent, out_path, speaker_profile=speaker_profile)
+                s_ms = (time.perf_counter() - t_s) * 1000.0
+                total_tts_ms += s_ms
+                yield json.dumps(
+                    {
+                        "type": "audio",
+                        "index": idx,
+                        "audio_url": f"/artifacts/{out_name}",
+                        "tts_ms": round(s_ms, 1),
+                    }
+                ) + "\n"
+
+            yield json.dumps({"type": "done", "tts_ms": round(total_tts_ms, 1)}) + "\n"
+
+        return StreamingResponse(_ndjson(), media_type="application/x-ndjson")
+
     return app
 
 
