@@ -133,7 +133,20 @@ class GoatTtsEngine:
 
         def _gen() -> Iterator[AudioChunk]:
             try:
-                yield from self.adapter.generate_stream(phrase_tuples, cancel_event=cancel_ev)
+                try:
+                    yield from self.adapter.generate_stream(phrase_tuples, cancel_event=cancel_ev)
+                except Exception as exc:
+                    from bhaasm.voice.adapter import ChatterboxBackendAdapter
+
+                    if isinstance(self.adapter, ChatterboxBackendAdapter):
+                        self.adapter.unload_model()
+                        fb = KokoroBackendAdapter()
+                        fb.set_voice(plan.speaker_profile)
+                        fb.set_language(plan.language)
+                        self.adapter = fb
+                        yield from fb.generate_stream(phrase_tuples, cancel_event=cancel_ev)
+                    else:
+                        raise exc
             finally:
                 with self._lock:
                     self._active_cancels.pop(plan.utterance_id, None)
