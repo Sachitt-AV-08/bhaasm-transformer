@@ -401,7 +401,7 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
-                with urllib.request.urlopen(req_obj, timeout=15) as resp:
+                with urllib.request.urlopen(req_obj, timeout=30) as resp:
                     llm_data = json.loads(resp.read().decode("utf-8"))
                 reply_text = (llm_data.get("message", {}).get("content", "") or "").strip()
             except Exception as exc:
