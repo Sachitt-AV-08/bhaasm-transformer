@@ -197,7 +197,16 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
         out_name = f"voice_turn_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}.mp3"
         out_path = dispatcher.out_dir / out_name
         with tts_lock:
-            goat_tts.synthesize_to_file(text.strip() or "Done.", out_path, speaker_profile=speaker_profile)
+            norm_text = goat_tts.normalizer.normalize(text.strip() or "Done.").normalized
+            if len(norm_text) <= 220:
+                goat_tts.adapter.set_voice(speaker_profile)
+                pcm, sr = goat_tts.adapter.generate(norm_text)
+                if len(pcm) > 0:
+                    finish_audio_to_mp3(pcm, sr, out_path)
+                else:
+                    goat_tts.synthesize_to_file(text.strip() or "Done.", out_path, speaker_profile=speaker_profile)
+            else:
+                goat_tts.synthesize_to_file(text.strip() or "Done.", out_path, speaker_profile=speaker_profile)
         tts_ms = (time.perf_counter() - t_tts) * 1000.0
         return {
             "ok": True,
@@ -443,7 +452,17 @@ def create_app(out_dir: str | Path | None = None) -> FastAPI:
         out_name = f"voice_turn_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}.mp3"
         out_path = dispatcher.out_dir / out_name
         with tts_lock:
-            goat_tts.synthesize_to_file(reply_text or "I didn't catch that.", out_path, speaker_profile=speaker_profile)
+            spoken = reply_text or "I didn't catch that."
+            norm_spoken = goat_tts.normalizer.normalize(spoken).normalized
+            if len(norm_spoken) <= 220:
+                goat_tts.adapter.set_voice(speaker_profile)
+                pcm, sr = goat_tts.adapter.generate(norm_spoken)
+                if len(pcm) > 0:
+                    finish_audio_to_mp3(pcm, sr, out_path)
+                else:
+                    goat_tts.synthesize_to_file(spoken, out_path, speaker_profile=speaker_profile)
+            else:
+                goat_tts.synthesize_to_file(spoken, out_path, speaker_profile=speaker_profile)
         tts_ms = (time.perf_counter() - t_tts) * 1000.0
 
         return {
